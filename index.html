@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Caliche: dirt around Las Cruces</title>
+<meta name="description" content="Off-road trails around Las Cruces, New Mexico, with a ride generator.">
+<meta name="theme-color" content="#1d1a16">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Caliche">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map"></div>
+<div id="top">
+  <div id="find"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg><input id="q" type="search" placeholder="Find a trail or place" autocomplete="off" autocorrect="off" enterkeyhint="search" aria-label="Find a trail or place"></div>
+  <div id="hits" hidden></div>
+  <div id="nav" hidden></div>
+</div>
+<div id="side">
+  <button id="b-north" class="rnd" aria-label="Point north" hidden><svg viewBox="0 0 24 24"><path d="M12 3l4.5 9h-9z" fill="#ff5a1f" stroke="none"/><path d="M12 21l4.5-9h-9z" fill="currentColor" stroke="none"/></svg></button>
+  <button id="b-gps" class="rnd" aria-label="Show my location"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+  <button id="b-layers" class="rnd" aria-label="Map layers and key"><svg viewBox="0 0 24 24"><path d="M12 3 2.5 8.5 12 14l9.5-5.5z"/><path d="M3 13.5 12 19l9-5.5"/></svg></button>
+</div>
+<section id="sheet" hidden aria-live="polite"><button id="x" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button><div id="body"></div></section>
+<div id="dock">
+  <button id="b-draw" class="dk"><svg viewBox="0 0 24 24"><path d="M4 20l1-4L16.5 4.5l3 3L8 19z"/></svg>Draw</button>
+  <button id="b-ride" class="go">Pick me a ride</button>
+  <button id="b-saved" class="dk"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>Saved</button>
+</div>
+<div id="toast" role="status" hidden></div>
+<input id="file" type="file" accept=".json,application/json" hidden>
+<script type="module" src="app.js"></script>
+</body>
+</html>
