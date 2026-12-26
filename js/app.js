@@ -237,7 +237,8 @@ const rideOpts = () => ({ ...S.opts, taste: S.taste, like: S.like, rode: Uint8Ar
 const loadStreets = async () => { try { streets ||= new Streets(await (await fetch('data/streets.json')).json()); return true; } catch { toast('The street map didn’t load. Try again with signal.'); return false; } };
 async function roll(from, again, place) {
   const o = S.opts, q = rideOpts(), b = $('[data-a=roll]') || $('[data-a=again]'), was = b?.textContent; let plans = [{}], home = null; q.avoid = again ? picks : [];
-  if (place) q.goal = from; if (from) plans = place ? [{ from, radius: 5000 }, { from, radius: 12000 }] : [{ from, radius: 1200 }, { from, radius: 5000 }];
+  if (place) q.goal = from; if (!from || place) q.access = net.access();   // start on a real road, unless you picked the exact trail to start on
+  if (from) plans = place ? [{ from, radius: 5000 }, { from, radius: 12000 }] : [{ from, radius: 1200 }, { from, radius: 5000 }];
   else if (o.far !== 'any') {
     if (o.center) home = map.getCenter().toArray(); else { if (!await findMe()) return; home = gps.p; }
   }
@@ -247,7 +248,7 @@ async function roll(from, again, place) {
   const r = choices(net, q, plans);
   if (r.fail) return stop(r.fail === 'near' ? (place ? `No ride that fits goes near ${place}. Try more time, or allow private or state land.` : from ? 'Nothing that fits starts here. Try a shorter ride, or allow private or state land.' : 'No trails that fit are that far from you. Try another distance.') : 'Couldn’t build a ride like that. Try less time, another distance or a harder level.');
   const [lo, hi] = home ? FAR[o.far][2][0] : [], nid = x => net.ids.get(x.P[0].map(c => c.toFixed(5)).join(',')), missed = home && r.rides.some(x => q.drive.min[nid(x)] < lo || q.drive.min[nid(x)] > hi);
-  const state = missed && !q.state && !!choices(net, { ...q, state: true, avoid: [] }, [{ band: [lo, hi] }], 1).rides;   // would state land have helped?
+  const state = missed && !q.state && !!choices(net, { ...q, state: true, avoid: [] }, [{ band: [lo, hi] }], 1).rides?.[0].from;   // would state land have helped?
   picks = r.rides; origin = home; lastFrom = from || null; lastPlace = place || ''; const seen = {};
   for (const x of picks) { x.asked = o.minutes; x.mood = o.mood; if (place) x.by = [place, closest(x.P, lengths(x.P), from, 0, Infinity).d]; x.state1 = state; if (home) x.drive = q.drive.min[nid(x)]; const n = rideName(x); (seen[n] ||= []).push(x); }
   for (const L of Object.values(seen)) if (L.length > 1) L.forEach((x, i) => x.title = rideName(x) + (x.names[0] && L.every(y => y === x || y.names[0] !== x.names[0]) ? ' by ' + x.names[0] : ' ' + (i + 1)));
@@ -271,8 +272,10 @@ function tags(r) {
   if (r.curve >= 5.8) T.push('Twisty'); else if (r.curve < 3) T.push('Mostly straight'); if (r.hill >= 5.8) T.push('Hilly'); if (r.view >= 6.5) T.push('Big views'); if ((r.byDiff[3] + r.byDiff[4]) / tot > .25) T.push('Rough'); else if (r.byDiff[1] / tot > .85) T.push('Easy going'); if (r.repeat < .12) T.push('Full loop'); if (r.fresh > .8 && Object.keys(S.ridden).length) T.push('New to you');
   return `<p class="tags">${T.map(t => `<span>${t}</span>`).join('')}</p>`;
 }
+// Where it starts, in words. r.from is [meters of dirt road from a main road, road name], or null when no road goes to the start.
+const startAt = r => { const [m, n] = r.from || []; return !r.from ? 'Starts near ' + esc(near(r.P[0])) : m < 160 ? `Starts right off ${n ? esc(n) : 'the road'}, near ${esc(near(r.P[0]))}` : `Starts on ${n ? esc(n) : 'a back road'}, ${mi(m)} from the nearest main road`; };
 const card = r => `<article class="card"><h2>${esc(rideName(r))}</h2>
-  <p class="soft">${VEH[r.vehicle]}. ${r.drive !== undefined ? `${dur(Math.max(5, r.drive))} ${r.vehicle === 'bike' ? 'ride' : 'drive'} to the start` : 'Starts near ' + esc(near(r.P[0]))}${r.names.length ? '. Takes in ' + esc(r.names.slice(0, 2).join(' and ')) : ''}.</p>
+  <p class="soft">${VEH[r.vehicle]}. ${startAt(r)}${r.drive !== undefined ? `. ${dur(Math.max(5, r.drive))} ${r.vehicle === 'bike' ? 'ride' : 'drive'} to get there` : ''}${r.names.length ? '. Takes in ' + esc(r.names.slice(0, 2).join(' and ')) : ''}.</p>
   <div class="nums">${r.fun ? `<div class="fun"><b>${r.fun.toFixed(1)}</b>fun score</div>` : ''}<div><b>${mi(r.length)}</b>total</div><div><b>${dur(r.minutes)}</b>on the trail</div></div>${tags(r)}</article>`;
 function showRide(keepView) {
   if (!picks.includes(ride)) picks = [ride]; const many = picks.length > 1;
@@ -287,6 +290,7 @@ function detail(keepView) {
   if (r.asked && r.minutes < r.asked * .8) notes.push(`Shorter than you asked. This is about as much as connects with these settings${r.vehicle === 'truck' ? '' : ' without riding on pavement'}.`);
   const sun = sunset(), now = Date.now(); if (now < sun && now + trip * 6e4 > sun) notes.push(`Start now and you’d finish after sunset, which is at ${clock(sun)}.`); else if (now > sun) notes.push('The sun is already down.');
   const hit = r.id && S.blocks.find(b => (b.v === 'bike' || b.v === r.vehicle) && onLine(r.P, b.p).d < 15); if (hit) notes.push(`You marked ${WHY[hit.why][1]} on this ride on ${day(hit.t)}.`);
+  if (r.from === null) notes.push('No good road goes to this start, so you’d be off-road before the ride begins. Nothing else fit.');
   if (r.by) notes.push(r.by[1] < 60 ? `Goes right by ${esc(r.by[0])}.` : `Gets within ${feet(r.by[1])} of ${esc(r.by[0])}.`);
   if (r.private > 30) notes.push(`${mi(r.private)} crosses private land.`);
   if (r.state > 30) notes.push(`${mi(r.state)} is on state trust land (permit needed).`);
@@ -368,7 +372,7 @@ function liveKeep() {
   try { localStorage.setItem(LIVE_P, JSON.stringify({ P: g.P.slice(g.i0, g.i1 + 1), r: g.r ? r : null, min: g.legs[1], out: g.out || '' })); } catch { }
 }
 function live(now) {
-  const t = Date.now(), d = draw && draw.P.length + draw.parts.length > 1; if (!going && !d) { if (now && liveAt) { drop(); liveAt = 0; } return; } if (!now && t - liveAt < 4000) return; liveAt = t;
+  const t = Date.now(), d = draw && draw.P.length + draw.parts.length > 1; if (!going && !d) { if (now && liveAt && !waiting) { drop(); liveAt = 0; } return; } if (!now && t - liveAt < 4000) return; liveAt = t;
   const g = going, q = P => P.map(p => [+p[0].toFixed(5), +p[1].toFixed(5)]);
   try { localStorage.setItem(LIVE, JSON.stringify(g ? { t, ride: { at: Math.max(0, Math.min(g.cum[g.i1], g.at) - g.a), done: g.done, fresh, t0: g.t0 } } : { t, draw: { P: q(draw.P), parts: draw.parts.map(q), rec: draw.rec } })); } catch { }
 }

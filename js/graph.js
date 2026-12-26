@@ -26,7 +26,7 @@ const nk = p => p[0].toFixed(5) + ',' + p[1].toFixed(5);
 // land: P private, S state trust, '' public or public road. src: O OpenStreetMap, U USGS, B BLM, C Census, S satellite, Y yours
 export class Network {
   constructor(data) {
-    this.names = data.names;
+    this.names = data.names; this.spots = new Map((data.starts || []).map(s => [nk(s), [s[2], data.names[s[3]] || '']]));   // checked places to start: [meters of dirt road from a main road, road name]
     this.base = data.edges.map((e, i) => ({ i, k: e[0], c: e[1], pv: e[2], src: e[3], guess: e[4], d: e[5], n: data.names[e[6]], L: e[7], P: decode(e[8]), key: hash(e[8]), cv: +(data.tr?.[i * 3] ?? 4), hl: +(data.tr?.[i * 3 + 1] ?? 4), vw: +(data.tr?.[i * 3 + 2] ?? 4), up: data.up?.[i] || 0, dn: data.dn?.[i] || 0, L0: e[7] || 1, w: e[9] || 0, was: e[10] ? e[10].split(',') : [] }));   // cv, hl, vw: how curvy, hilly and scenic it is, 0-9, ranked against all the dirt here. up, dn: climb and drop in m over the first L0 m. w: 0 not measured, 1 looks tight, 2 in between, 3 wide, 4 no track shows in the photos. was: this piece's keys in older map data
     this.rebuild([], {});
   }
@@ -43,6 +43,8 @@ export class Network {
     this.pos = pos; this.adj = adj; this.ids = ids;
     const dirt = v => adj[v].some(i => { const e = this.edges[i]; return !e.c && !e.gone && e.k !== 'R' && e.k !== 'F'; }); for (const e of this.edges) if (e.k === 'R') e.link = e.L <= HOP && dirt(e.a) && dirt(e.b);   // a short bit of road with dirt at both ends, not a city block
   }
+  // Where a ride can sensibly start, for every junction: how far up a dirt road it is, 0 on a main road. Infinity means you would already be off-roading to get there.
+  access() { return Float64Array.from(this.pos, p => this.spots.get(nk(p))?.[0] ?? Infinity); }
   // Cut a trail where you couldn't get through. Both halves stay, joined by a few meters nobody in vehicle b.v or bigger can use.
   // stop marks that gap, stub marks the halves: fine for turning around on, but rides shouldn't head up one.
   cut(E, b) {
@@ -192,13 +194,13 @@ export function generate(net, o) {
   for (const e of E) {
     if (!ok[e.i] || e.k === 'R') continue;
     for (const u of [e.a, e.b]) {
-      if (size[comp[u]] < want * .45) continue;
+      if (size[comp[u]] < want * .45 || o.access && !(o.access[u] < Infinity)) continue;
       const d = o.from ? dist(net.pos[u], o.from) : 0; if (o.from && d > o.radius) continue;
       if (o.drive && !(o.drive.min[u] >= o.band[0] && o.drive.min[u] <= o.band[1])) continue;
       let w = Math.sqrt(e.L) * (.12 + F[e.i]) ** 3 * (e.w === 4 ? .15 : 1);                                          // begin close to the kind of trail asked for
       if (o.vehicle === 'bike' && o.drive?.paved) w /= 1 + miles(o.drive.paved[u]) / 2;   // and with little pavement on the way
       if (o.rode?.[e.i]) w /= old; if (o.drive?.land[u] > 30) w *= .1;                       // and where you can get to without crossing land that is switched off
-      if (net.adj[u].some(i => E[i].k === 'G' || E[i].k === 'R')) w *= 3;                    // somewhere you can actually drive to
+      if (o.access) w /= 1 + o.access[u] / 4000; else if (net.adj[u].some(i => E[i].k === 'G' || E[i].k === 'R')) w *= 3;   // right off the pavement if possible
       if (o.from) w *= 1 / (1 + (d / (o.radius * .5)) ** 2);
       starts.push([w, u]);
     }
@@ -268,7 +270,7 @@ export function ranks(net) {
 // plans: [{band} or {radius}], tried in order.
 export function choices(net, o, plans, n = 3) {
   const all = [], tries = []; let fail = null; if (o.vehicle === 'truck' && o.paved) tries.push(...plans.map((p, i) => [{ ...p, paved: false }, i])); tries.push(...plans.map((p, i) => [p, i + .5]));
-  tries.sort((a, b) => a[1] - b[1]); const E = net.edges, out = [];
+  tries.sort((a, b) => a[1] - b[1]); if (o.access) tries.push(...tries.map(([p, s]) => [{ ...p, access: null }, s + 20])); const E = net.edges, out = [];   // a start in the middle of nowhere only when there is nothing else
   const choose = () => {
     out.length = 0; const L = all.slice().sort((a, b) => a.rank - b.rank);
     // good and different first, then good and somewhat alike, then whatever is left. The last set shown (o.avoid) counts as already picked.
@@ -279,6 +281,7 @@ export function choices(net, o, plans, n = 3) {
     }
   };
   for (const [p, step] of tries) {
+    if (p.access === null && out.length) break;
     const g = generate(net, { ...o, ...p }); if (g.fail) { fail ||= g; continue; }
     for (const r of g.found) { const short = Math.max(0, 1 - r.minutes / o.minutes); r.bad = Math.max(0, short - .2) * 2 + r.paved / r.length; r.wide = Math.floor(step); r.rank = r.score + 4 * r.bad + 2 * r.wide; all.push(r); }
     choose(); if (out.length >= n && out.every(r => r.bad < .12)) break;
@@ -297,7 +300,7 @@ export function describe(net, path, o) {
   const dirt = Math.max(1, len - paved); cv /= dirt; hl /= dirt; vw /= dirt;
   // fun, 1-10: curves, hills and views, plus a little for loops, minus pavement and wide graded roads
   const fun = 1 + .9 * Math.max(0, Math.min(10, 10 * (.42 * lin(cv, 1, 8) + .28 * lin(hl, 1, 8) + .15 * lin(vw, 1, 8.5) + .15 * (1 - rep / len)) - 6 * paved / len - 1.5 * gr / dirt));
-  return { path, P, fun, curve: cv, hill: hl, view: vw, climb: up, fresh: fresh / dirt, keys: [...seen.keys()].map(i => E[i].key), vehicle: o.vehicle, minutes: min, length: len, repeat: rep / len, private: priv, state, dim, paved, hop, unconfirmed: un / len, byDiff, names: Object.entries(nm).sort((a, b) => b[1] - a[1]).map(x => x[0]).slice(0, 4), start: P[0] };
+  return { path, P, fun, curve: cv, hill: hl, view: vw, climb: up, fresh: fresh / dirt, keys: [...seen.keys()].map(i => E[i].key), vehicle: o.vehicle, from: o.access === undefined ? undefined : net.spots.get(nk(P[0])) || null, minutes: min, length: len, repeat: rep / len, private: priv, state, dim, paved, hop, unconfirmed: un / len, byDiff, names: Object.entries(nm).sort((a, b) => b[1] - a[1]).map(x => x[0]).slice(0, 4), start: P[0] };
 }
 
 // The spots along P where you could take the wrong way. at(key) gives the lines leaving that junction. Returns [{i: index in P, t: what to do}]
