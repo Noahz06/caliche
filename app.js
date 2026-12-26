@@ -3,7 +3,7 @@ import { Network, generate, wholeTrail, describe, dist, lineLen, miles, BOX, SPE
 
 const $ = s => document.querySelector(s), esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const KEY = 'caliche.v1';
-const DEF = { opts: { vehicle: 'truck', minutes: 90, diff: 2, start: 'any', priv: false, state: false, paved: true }, mine: [], over: {}, ridden: {}, rides: [], base: 'sat', hide: {}, land: false };
+const DEF = { opts: { vehicle: 'truck', minutes: 90, diff: 2, start: 'any', priv: false, state: false, paved: true, tight: false }, mine: [], over: {}, ridden: {}, rides: [], base: 'sat', hide: {}, land: false };
 let S; try { S = { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; S.opts = { ...DEF.opts, ...S.opts }; } catch { S = structuredClone(DEF); }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { toast('Your phone would not save that. Storage may be full.'); } };
 
@@ -12,17 +12,21 @@ const COL = { T: '#ffd02e', G: '#ffffff', N: '#35d6ff', F: '#8ef27a', P: '#ff9ed
 const CLASSES = [
   ['G', 'Dirt roads', 'Graded or county roads. Any vehicle.'],
   ['T', 'Two-track', 'Bronco, side-by-side or dirt bike.'],
-  ['N', 'Narrow path', 'Dirt bike or foot. Not confirmed on the ground.'],
+  ['N', 'Narrow path', 'Dirt bike or foot. Too tight for the Bronco.'],
   ['F', 'Foot only', 'Hiking and bicycle trails. No motors.'],
-  ['H', 'Found on satellite', 'Traced from aerial photos. Not on other maps, not confirmed.'],
-  ['P', 'Private land', 'Trails crossing private land.'],
-  ['S', 'State trust land', 'Needs a state recreation permit.'],
+  ['H', 'Found on satellite', 'Dashed. Yellow looks wide enough for the Bronco, light blue looks narrow. Not confirmed.'],
+  ['P', 'Private land', 'Pink outline, on any color above.'],
+  ['S', 'State trust land', 'Blue outline. Needs a state recreation permit.'],
   ['X', 'Closed to vehicles', 'Military, wilderness, wildlife refuge or research range.'],
   ['Y', 'My trails', 'Ones you drew or recorded.']
 ];
 const CLOSED = { M: 'Military land. Closed to the public.', W: 'San Andres wildlife refuge. Closed to the public.', J: 'Jornada research range. Closed without permission.', X: 'Inside a wilderness area. No motor vehicles.', N: 'Marked as no motor vehicles.' };
 const SRC = { O: 'OpenStreetMap', U: 'USGS trail data', B: 'BLM route data', C: 'US Census roads', S: 'traced from aerial photos', Y: 'you' };
-const cls = e => e.src === 'Y' ? 'Y' : e.c ? 'X' : e.k === 'F' ? 'F' : e.k === 'R' ? 'R' : e.pv === 'P' ? 'P' : e.pv === 'S' ? 'S' : e.src === 'S' ? 'H' : e.k;
+const tight = e => e.k === 'T' && e.w === 1;   // tagged as a track, but narrow in the photos
+const cls = e => e.src === 'Y' ? 'Y' : e.c ? 'X' : e.k === 'F' ? 'F' : e.k === 'R' ? 'R' : e.src === 'S' ? 'H' : tight(e) ? 'N' : e.k;
+const shown = e => !S.hide[cls(e)] && !(e.pv && !e.c && S.hide[e.pv]);
+const WIDE = ['', 'looks narrow in the photos', 'could be tight for a full-size vehicle', 'looks wide enough for a full-size vehicle'];
+const ridden = e => S.ridden[e.key] || (e.was && S.ridden[e.was]);
 const mi = m => { const v = miles(m); return (v < 10 ? v.toFixed(1) : Math.round(v)) + ' mi'; };
 const dur = m => { m = Math.round(m / 5) * 5; const h = Math.floor(m / 60), r = m % 60; return (h ? h + ' h' : '') + (h && r ? ' ' : '') + (r || !h ? r + ' min' : ''); };
 
@@ -65,10 +69,10 @@ function style() {
       { id: 'land', type: 'raster', source: 'land', layout: { visibility: S.land ? 'visible' : 'none' }, paint: { 'raster-resampling': 'nearest', 'raster-opacity': .8 } },
       { id: 'acc', type: 'fill', source: 'acc', paint: { 'fill-color': '#1c7ed6', 'fill-opacity': .18 } },
       { id: 'sel', type: 'line', source: 'sel', layout: round, paint: { 'line-color': '#fff', 'line-width': w(7, 12, 20), 'line-opacity': .9 } },
-      { id: 'case', type: 'line', source: 'net', layout: round, filter: ['!=', ['get', 'z'], 'R'], paint: { 'line-color': '#1d1a16', 'line-opacity': .7, 'line-width': w(1.9, 5, 10) } },
+      { id: 'case', type: 'line', source: 'net', layout: round, filter: ['!=', ['get', 'z'], 'R'], paint: { 'line-color': ['match', ['get', 'l'], 'P', '#ff5fb4', 'S', '#4f7dff', '#1d1a16'], 'line-opacity': ['match', ['get', 'l'], '', .7, .95], 'line-width': w(2.1, 5.6, 11) } },
       { id: 'net', type: 'line', source: 'net', layout: round, filter: solid, paint: { 'line-color': colour, 'line-width': w(.9, 2.8, 6.5) } },
       { id: 'foot', type: 'line', source: 'net', filter: ['==', ['get', 'z'], 'F'], paint: { 'line-color': COL.F, 'line-width': w(.9, 2.4, 5), 'line-dasharray': [1.2, 1.2] } },
-      { id: 'found', type: 'line', source: 'net', filter: ['==', ['get', 'z'], 'H'], paint: { 'line-color': COL.H, 'line-width': w(1, 2.8, 6), 'line-dasharray': [2.6, 1.3] } },
+      { id: 'found', type: 'line', source: 'net', filter: ['==', ['get', 'z'], 'H'], paint: { 'line-color': ['match', ['get', 'k'], 'N', COL.N, COL.T], 'line-width': w(1, 2.8, 6), 'line-dasharray': [2.6, 1.3] } },
       { id: 'closed', type: 'line', source: 'net', filter: ['==', ['get', 'z'], 'X'], paint: { 'line-color': COL.X, 'line-width': w(.8, 2.2, 5), 'line-dasharray': [2, 1.6] } },
       { id: 'ride-case', type: 'line', source: 'ride', layout: round, paint: { 'line-color': '#fff', 'line-width': w(7, 11, 18) } },
       { id: 'ride', type: 'line', source: 'ride', layout: round, paint: { 'line-color': '#e8480c', 'line-width': w(4, 6.5, 11) } },
@@ -87,7 +91,7 @@ function style() {
 }
 function arrow() { const c = document.createElement('canvas'); c.width = c.height = 40; const x = c.getContext('2d'); x.strokeStyle = '#fff'; x.lineWidth = 7; x.lineCap = x.lineJoin = 'round'; x.beginPath(); x.moveTo(13, 8); x.lineTo(27, 20); x.lineTo(13, 32); x.stroke(); return x.getImageData(0, 0, 40, 40); }
 function paintNet() {
-  setSrc('net', net.edges.filter(e => !e.gone && e.k !== 'R' && !S.hide[cls(e)]).map(e => line(e.P, { i: e.i, z: cls(e), n: e.n })));
+  setSrc('net', net.edges.filter(e => !e.gone && e.k !== 'R' && shown(e)).map(e => line(e.P, { i: e.i, z: cls(e), k: tight(e) ? 'N' : e.k, l: e.c ? '' : e.pv, n: e.n })));
 }
 function rebuild() { net.rebuild(S.mine, S.over); paintNet(); }
 const LV = { sat: b => b !== 'topo', topo: b => b === 'topo', sharp: b => b === 'sharp' };
@@ -117,11 +121,12 @@ function showTrail(i, zoom) {
   if (mode === 'result') clearRide();
   sel = i; const ids = wholeTrail(net, i), E = net.edges, e = E[i], L = ids.reduce((s, j) => s + E[j].L, 0), z = cls(e), mid = e.P[e.P.length >> 1];
   setSrc('sel', ids.map(j => line(E[j].P)));
-  const who = e.c ? '' : { T: 'Bronco, side-by-side or dirt bike', G: 'Any vehicle', N: 'Dirt bike or foot', F: 'Foot or bicycle only', R: 'Paved road' }[e.k];
-  const lands = new Set(ids.map(j => E[j].pv)), rid = ids.every(j => S.ridden[E[j].key]);
+  const wl = [0, 0, 0, 0]; for (const j of ids) wl[E[j].w] += E[j].L; const wide = e.c || !'TN'.includes(e.k) || wl[0] > L * .6 ? 0 : wl[1] > L * .3 ? 1 : wl[3] > wl[2] ? 3 : 2;   // judge by its tightest real stretch
+  const who = e.c ? '' : { T: 'Bronco, side-by-side or dirt bike', G: 'Any vehicle', N: 'Dirt bike or foot', F: 'Foot or bicycle only', R: 'Paved road' }[wide === 1 ? 'N' : e.k];
+  const lands = new Set(ids.map(j => E[j].pv)), rid = ids.every(j => ridden(E[j]));
   const note = e.c ? `<div class="note red">${CLOSED[e.c]} The ride picker never uses it.</div>` : (lands.has('P') ? '<div class="note">Part of this crosses private land.</div>' : '') + (lands.has('S') ? '<div class="note">Part of this is on state trust land, which needs a recreation permit.</div>' : '');
   open(`<h2>${esc(e.n || (e.src === 'S' ? 'Unmapped track' : e.k === 'F' ? 'Unnamed foot trail' : 'Unnamed trail'))}</h2>
-    <p class="soft">Near ${esc(near(mid))}. ${esc(who)}${who && e.guess ? ' (my guess)' : ''}${who ? '.' : ''}</p>
+    <p class="soft">Near ${esc(near(mid))}. ${esc(who)}${who && e.guess ? ' (my guess)' : ''}${who ? '.' : ''}${wide ? ' It ' + WIDE[wide] + '.' : ''}</p>
     <div class="nums"><div><b>${mi(L)}</b>long</div>${e.k === 'F' || e.c ? '' : `<div><b>${DIFF[e.d]}</b>${S.over[e.key]?.d ? 'you rated it' : 'estimated'}</div>`}</div>${note}
     ${e.c ? '' : `<div class="act">${e.k === 'F' ? '' : `<button class="btn${rid ? ' on' : ''}" data-a="ridden">${rid ? 'Ridden' : 'Mark as ridden'}</button><button class="btn" data-a="here">Ride from here</button>`}<button class="btn" data-a="edit">Fix this trail</button></div>`}
     <div class="act"><a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${mid[1]},${mid[0]}&dirflg=d">Directions</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps?t=k&z=17&q=${mid[1]},${mid[0]}">Google satellite</a></div>
@@ -147,7 +152,7 @@ function rideSheet() {
     <h3>Time on the dirt</h3><div class="dur"><output id="dv">${dur(o.minutes)}</output><input type="range" id="dr" min="30" max="360" step="15" value="${o.minutes}" aria-label="Time on the dirt"></div>
     <h3>Up to this hard</h3>${seg('diff', o.diff, [1, 2, 3, 4].map(d => [d, DIFF[d]]))}
     <h3>Start</h3>${seg('start', o.start, [['any', 'Anywhere'], ['gps', 'Near me'], ['map', 'Map center']])}
-    <div style="margin-top:16px">${tog('priv', 'Allow private land', 'Off: rides stay off trails that cross it.')}${tog('state', 'Allow state trust land', 'Legally needs a recreation permit.')}${o.vehicle === 'truck' ? tog('paved', 'Allow paved links', 'Connects dirt sections by road.') : ''}</div>
+    <div style="margin-top:16px">${tog('priv', 'Allow private land', 'Off: rides stay off trails that cross it.')}${tog('state', 'Allow state trust land', 'Legally needs a recreation permit.')}${o.vehicle === 'bike' ? '' : tog('tight', 'Allow narrow-looking trails', 'Off: skips tracks that look too tight in the photos.')}${o.vehicle === 'truck' ? tog('paved', 'Allow paved links', 'Connects dirt sections by road.') : ''}</div>
     <div class="act"><button class="btn pri" data-a="roll">Find a ride</button></div>`, 'ride');
 }
 async function roll(from) {
@@ -278,21 +283,21 @@ function saveDraw() {
 /* ---------- saved, layers ---------- */
 function savedSheet() {
   if (!going) clearRide(); const it = (x, t, s, k) => `<div class="item"><button data-a="${k}" data-id="${x.id}">${esc(t)}<small>${s}</small></button><button class="del" data-a="del" data-id="${x.id}" aria-label="Delete ${esc(t)}"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg></button></div>`;
-  const rode = net.edges.reduce((s, e) => s + (S.ridden[e.key] ? e.L : 0), 0), all = net.edges.reduce((s, e) => s + (!e.c && e.k !== 'F' && e.k !== 'R' ? e.L : 0), 0);
+  const rode = net.edges.reduce((s, e) => s + (ridden(e) ? e.L : 0), 0), all = net.edges.reduce((s, e) => s + (!e.c && e.k !== 'F' && e.k !== 'R' ? e.L : 0), 0);
   open(`<h2>Saved</h2><p class="soft">${rode ? `You’ve marked ${mi(rode)} ridden out of ${mi(all)} of dirt.` : `Mark trails as ridden and this keeps count, out of ${mi(all)} of dirt.`}</p>
     <h3>Rides</h3>${S.rides.length ? S.rides.map(r => it(r, r.name, `${mi(r.length)}, ${dur(r.minutes)}, ${VEH[r.vehicle]}`, 'openride')).join('') : '<p class="soft">No saved rides yet. Pick one and tap Save.</p>'}
     <h3>My trails</h3>${S.mine.length ? S.mine.map(t => it(t, t.name, `${mi(lineLen(t.P))}, ${DIFF[t.d]}`, 'openmine')).join('') : '<p class="soft">None yet. Use Draw to trace one or record it while you ride.</p>'}
     <h3>Backup</h3><p class="soft">Everything here lives only on this phone. Save a backup now and then.</p><div class="act" style="margin-top:8px"><button class="btn" data-a="backup">Save a backup</button><button class="btn" data-a="restore">Load a backup</button></div>`, 'saved');
 }
 function layerSheet() {
-  const sum = {}; for (const e of net.edges) if (!e.gone) sum[cls(e)] = (sum[cls(e)] || 0) + e.L;
+  const sum = {}; for (const e of net.edges) if (!e.gone) { sum[cls(e)] = (sum[cls(e)] || 0) + e.L; if (e.pv && !e.c && e.k !== 'R') sum[e.pv] = (sum[e.pv] || 0) + e.L; }
   const dash = { F: 'dotted', H: 'dashed', X: 'dashed' };
   open(`<h2>Map</h2><div class="seg" style="margin-top:10px">${[['sat', 'Satellite'], ['sharp', 'Sharper'], ['topo', 'Topo']].map(([k, t]) => `<button data-a="base" data-v="${k}" aria-pressed="${S.base === k}">${t}</button>`).join('')}</div>
     <p class="soft">Sharper loads extra-detailed photos when you zoom in. It’s slow, sometimes 15 seconds.</p>
     <label class="row" style="margin-top:8px"><span>Color in land ownership<small>Pink private, blue state trust, red restricted, green wilderness.</small></span><input type="checkbox" data-t="land" ${S.land ? 'checked' : ''}></label>
     <h3>Trails shown</h3>${CLASSES.filter(c => sum[c[0]]).map(([k, t, s]) => `<label class="row"><span class="sw"><i style="border-top-color:${COL[k]};border-top-style:${dash[k] || 'solid'}"></i></span><span>${t}, ${mi(sum[k])}<small>${s}</small></span><input type="checkbox" data-c="${k}" ${S.hide[k] ? '' : 'checked'}></label>`).join('')}
     <h3>No signal out there?</h3><p class="soft">Trails always work offline. Save the photos for the area on screen before you leave.</p><div class="act" style="margin-top:8px"><button class="btn" data-a="offline">Save this view offline</button></div>
-    <h3>About the data</h3><p class="soft">Trails come from OpenStreetMap, BLM, USGS and the US Census. Vehicle type and difficulty are mostly guesses from the map tags and the slope. Land boundaries are BLM’s and can be off by a few hundred feet. BLM land inside the monument may allow only marked routes, so signs beat this map.</p>`, 'layers');
+    <h3>About the data</h3><p class="soft">Trails come from OpenStreetMap, BLM, USGS and the US Census. Vehicle type and difficulty are mostly guesses from the map tags and the slope. Width is measured from aerial photos on about a third of the trails, and can be wrong by a few feet. Dashed trails were traced from those photos and nobody has checked them on the ground. Land boundaries are BLM’s and can be off by a few hundred feet. BLM land inside the monument may allow only marked routes, so signs beat this map.</p>`, 'layers');
 }
 async function offline() {
   const b = map.getBounds(), src = S.base === 'topo' ? 'USGSTopo' : 'USGSImageryOnly', T = [], n = z => 2 ** z, X = (l, z) => Math.floor((l + 180) / 360 * n(z)), Y = (l, z) => Math.floor((1 - Math.asinh(Math.tan(l * Math.PI / 180)) / Math.PI) / 2 * n(z));
@@ -314,7 +319,7 @@ async function restore(f) {
 const ACT = {
   opt(b) { const o = b.dataset.o, v = b.dataset.v; S.opts[o] = o === 'diff' ? +v : v; save(); const t = $('#sheet').scrollTop; rideSheet(); $('#sheet').scrollTop = t; },
   roll() { roll(); }, again() { roll(ride.from); }, go: startRide, keep, stop: stopRide, gpx() { gpx(rideName(ride), ride.P); },
-  ridden() { const ids = wholeTrail(net, sel), on = ids.every(j => S.ridden[net.edges[j].key]); for (const j of ids) on ? delete S.ridden[net.edges[j].key] : S.ridden[net.edges[j].key] = 1; save(); showTrail(sel); },
+  ridden() { const ids = wholeTrail(net, sel), on = ids.every(j => ridden(net.edges[j])); for (const j of ids) { const e = net.edges[j]; if (on) { delete S.ridden[e.key]; delete S.ridden[e.was]; } else S.ridden[e.key] = 1; } save(); showTrail(sel); },
   here() { const e = net.edges[sel]; setSrc('sel', []); roll(e.P[0]); }, edit: editTrail, editdone() { sel === null ? close() : showTrail(sel); },
   setk(b) { override({ k: b.dataset.v }); editTrail(); }, setd(b) { override({ d: +b.dataset.v }); editTrail(); },
   gone() { const e = net.edges[sel]; if (e.src === 'Y') { if (!confirm('Delete this trail?')) return; S.mine = S.mine.filter(t => t.id !== e.id); save(); rebuild(); } else override({ gone: 1 }); mode = ''; sel = null; setSrc('sel', []); $('#sheet').hidden = true; toast(e.src === 'Y' ? 'Trail deleted.' : 'Hidden. The ride picker won’t use it.'); },

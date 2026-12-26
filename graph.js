@@ -27,12 +27,12 @@ const nk = p => p[0].toFixed(5) + ',' + p[1].toFixed(5);
 export class Network {
   constructor(data) {
     this.names = data.names;
-    this.base = data.edges.map((e, i) => ({ i, k: e[0], c: e[1], pv: e[2], src: e[3], guess: e[4], d: e[5], n: data.names[e[6]], L: e[7], P: decode(e[8]), key: hash(e[8]) }));
+    this.base = data.edges.map((e, i) => ({ i, k: e[0], c: e[1], pv: e[2], src: e[3], guess: e[4], d: e[5], n: data.names[e[6]], L: e[7], P: decode(e[8]), key: hash(e[8]), w: e[9] || 0, was: e[10] || '' }));   // w: 0 not measured, 1 looks tight, 2 in between, 3 wide. was: this piece's key in older map data
     this.rebuild([], {});
   }
   // mine: [{id, name, kind, P}], over: {key: {k, d, gone}}
   rebuild(mine, over) {
-    let E = this.base.map(e => { const o = over[e.key]; return o ? { ...e, k: o.k || e.k, d: o.d || e.d, gone: !!o.gone, guess: o.k ? 0 : e.guess } : e; });
+    let E = this.base.map(e => { const o = over[e.key] || (e.was && over[e.was]); return o ? { ...e, k: o.k || e.k, w: o.k ? 0 : e.w, d: o.d || e.d, gone: !!o.gone, guess: o.k ? 0 : e.guess } : e; });
     for (const t of mine) E = this.attach(E, t);
     this.edges = E.map((e, i) => (e.i === i ? e : { ...e, i }));
     const ids = new Map(), pos = [], adj = [];
@@ -81,6 +81,7 @@ const minutes = (e, v) => { const s = SPEED[v], t = s[e.k] === undefined ? s.T :
 export function usable(e, o) {
   if (e.c || e.gone || e.k === 'F') return false;
   if (e.k === 'N' && o.vehicle !== 'bike') return false;
+  if (e.w === 1 && e.k === 'T' && o.vehicle !== 'bike' && !o.tight) return false;          // mapped as a track, but looks too narrow in the photos
   if (e.k === 'R' && !(o.vehicle === 'truck' && o.paved) && e.L > 160) return false;   // off-road machines may cross a road, not ride along it
   if (e.pv === 'P' && !o.priv) return false;
   if (e.pv === 'S' && !o.state) return false;
