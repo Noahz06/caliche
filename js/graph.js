@@ -41,6 +41,7 @@ export class Network {
     const id = p => { const k = nk(p); let v = ids.get(k); if (v === undefined) { v = pos.length; ids.set(k, v); pos.push(p); adj.push([]); } return v; };
     for (const e of this.edges) { e.a = id(e.P[0]); e.b = id(e.P[e.P.length - 1]); adj[e.a].push(e.i); if (e.b !== e.a) adj[e.b].push(e.i); }
     this.pos = pos; this.adj = adj; this.ids = ids;
+    const dirt = v => adj[v].some(i => { const e = this.edges[i]; return !e.c && !e.gone && e.k !== 'R' && e.k !== 'F'; }); for (const e of this.edges) if (e.k === 'R') e.link = e.L <= HOP && dirt(e.a) && dirt(e.b);   // a short bit of road with dirt at both ends, not a city block
   }
   // Cut a trail where you couldn't get through. Both halves stay, joined by a few meters nobody in vehicle b.v or bigger can use.
   // stop marks that gap, stub marks the halves: fine for turning around on, but rides shouldn't head up one.
@@ -120,11 +121,12 @@ export function learnPace(e, v, m, sec) {
 }
 export function setPace(d) { for (const k in PACE) delete PACE[k]; for (const v in d || {}) if (RANK[v]) PACE[v] = d[v]; memo = {}; return PACE; }
 
+const HOP = 400;   // m of road in a row a dirt bike ride may use to link trails
 export function usable(e, o) {
   if (e.c || e.gone || e.k === 'F' || barred(e.stop, o)) return false;
   if (e.k === 'N' && o.vehicle !== 'bike') return false;
   if (e.w === 1 && e.k === 'T' && o.vehicle !== 'bike' && !o.tight) return false;          // mapped as a track, but looks too narrow in the photos
-  if (e.k === 'R' && !(o.vehicle === 'truck' && o.paved) && e.L > 160) return false;   // off-road machines may cross a road, not ride along it
+  if (e.k === 'R' && !(o.vehicle === 'truck' && o.paved) && e.L > 160 && !(o.vehicle === 'bike' && e.link)) return false;   // off-road machines may cross a road, not ride along it
   if (e.pv === 'P' && !o.priv) return false;
   if (e.pv === 'S' && !o.state) return false;
   if (e.d > o.diff && e.k !== 'R') return false;
@@ -174,7 +176,7 @@ function fit(e, o) {
 //     goal:[lon,lat] with from: the ride has to go by the closest spot to it you can ride}
 export function generate(net, o) {
   const rnd = o.rng || Math.random, E = net.edges, ok = new Uint8Array(E.length), T = new Float64Array(E.length), F = new Float64Array(E.length), W = new Float64Array(E.length), old = o.fresh ? (o.mood === 'explore' ? 4 : 2.2) : 1;
-  for (let i = 0; i < E.length; i++) { const e = E[i]; if (!(ok[i] = usable(e, o) && !barred(e.stub, o) ? 1 : 0)) continue; T[i] = minutes(e, o.vehicle); F[i] = fit(e, o); W[i] = T[i] * (e.k === 'R' ? 6 : Math.exp(1.8 * (.5 - F[i])) * (o.rode?.[i] ? old : 1) * (e.w === 4 ? 2.5 : 1)); }
+  for (let i = 0; i < E.length; i++) { const e = E[i]; if (!(ok[i] = usable(e, o) && !barred(e.stub, o) ? 1 : 0)) continue; T[i] = minutes(e, o.vehicle); F[i] = fit(e, o); W[i] = T[i] * (e.k === 'R' ? (o.vehicle === 'bike' ? 14 : 6) : Math.exp(1.8 * (.5 - F[i])) * (o.rode?.[i] ? old : 1) * (e.w === 4 ? 2.5 : 1)); }
   // connected pieces, so we never start on a scrap too small for the ride
   const N = net.pos.length, comp = new Int32Array(N).fill(-1), size = [];
   for (let s = 0; s < N; s++) {
@@ -194,6 +196,7 @@ export function generate(net, o) {
       const d = o.from ? dist(net.pos[u], o.from) : 0; if (o.from && d > o.radius) continue;
       if (o.drive && !(o.drive.min[u] >= o.band[0] && o.drive.min[u] <= o.band[1])) continue;
       let w = Math.sqrt(e.L) * (.12 + F[e.i]) ** 3 * (e.w === 4 ? .15 : 1);                                          // begin close to the kind of trail asked for
+      if (o.vehicle === 'bike' && o.drive?.paved) w /= 1 + miles(o.drive.paved[u]) / 2;   // and with little pavement on the way
       if (o.rode?.[e.i]) w /= old; if (o.drive?.land[u] > 30) w *= .1;                       // and where you can get to without crossing land that is switched off
       if (net.adj[u].some(i => E[i].k === 'G' || E[i].k === 'R')) w *= 3;                    // somewhere you can actually drive to
       if (o.from) w *= 1 / (1 + (d / (o.radius * .5)) ** 2);
@@ -224,9 +227,9 @@ export function generate(net, o) {
     }
     const u = endOf(path), r3 = sssp(net, ok, T, u, want * 1.2, cost, s); if (u !== s) { const p3 = trace(net, r3, u, s); if (!p3) continue; path = path.concat(p3); }
     const R = describe(net, path, o), off = Math.abs(R.minutes - want) / want;
-    if (off > .45 || R.paved > R.length * .5) continue;                                      // mostly pavement is not a dirt ride
+    if (off > .45 || R.paved > R.length * (o.vehicle === 'bike' ? .06 : .5) || o.vehicle === 'bike' && R.hop > HOP) continue;                                      // mostly pavement is not a dirt ride
     let f = 0; for (const [i] of path) if (E[i].k !== 'R') f += F[i] * E[i].L; R.fit = f / Math.max(1, R.length - R.paved);
-    R.score = 2.4 * off + 2 * R.repeat + 2.5 * R.dim / R.length + 2.5 * R.paved / R.length - 2.6 * R.fit - .12 * R.fun - (o.fresh ? (o.mood === 'explore' ? 1.4 : .7) * R.fresh : 0);
+    R.score = 2.4 * off + 2 * R.repeat + 2.5 * R.dim / R.length + 2.5 * R.paved / R.length - 2.6 * R.fit - .12 * R.fun - (o.fresh ? (o.mood === 'explore' ? 1.4 : .7) * R.fresh : 0) + (o.vehicle === 'bike' && o.drive?.paved ? Math.min(5, .3 * miles(o.drive.paved[s])) : 0);
     found.push(R);
   }
   if (!found.length) return { fail: 'short' };
@@ -285,16 +288,16 @@ export function choices(net, o, plans, n = 3) {
 
 const lin = (x, a, b) => Math.max(0, Math.min(1, (x - a) / (b - a)));
 export function describe(net, path, o) {
-  const E = net.edges, seen = new Map(), byDiff = [0, 0, 0, 0, 0], nm = {}, P = []; let min = 0, len = 0, rep = 0, priv = 0, state = 0, paved = 0, un = 0, cv = 0, hl = 0, vw = 0, dim = 0, up = 0, fresh = 0, gr = 0;
+  const E = net.edges, seen = new Map(), byDiff = [0, 0, 0, 0, 0], nm = {}, P = []; let min = 0, len = 0, rep = 0, priv = 0, state = 0, paved = 0, un = 0, cv = 0, hl = 0, vw = 0, dim = 0, up = 0, fresh = 0, gr = 0, run = 0, hop = 0;
   for (const [i, d] of path) {
-    const e = E[i], m = minutes(e, o.vehicle); min += m; len += e.L; if (e.k !== 'R') { byDiff[e.d] += m; cv += e.cv * e.L; hl += e.hl * e.L; vw += e.vw * e.L; if (!o.rode?.[i]) fresh += e.L; if (e.k === 'G') gr += e.L; if (e.w === 4) dim += e.L; } else paved += e.L; up += (d > 0 ? e.up : e.dn) * e.L / e.L0;
+    const e = E[i], m = minutes(e, o.vehicle); min += m; len += e.L; if (e.k !== 'R') { byDiff[e.d] += m; cv += e.cv * e.L; hl += e.hl * e.L; vw += e.vw * e.L; if (!o.rode?.[i]) fresh += e.L; if (e.k === 'G') gr += e.L; if (e.w === 4) dim += e.L; if (e.L > 60) run = 0; } else { paved += e.L; run += e.L; hop = Math.max(hop, run); } up += (d > 0 ? e.up : e.dn) * e.L / e.L0;
     if (seen.has(i)) rep += e.L; seen.set(i, 1); if (e.pv === 'P') priv += e.L; if (e.pv === 'S') state += e.L; if (e.guess || e.src === 'S') un += e.L; if (e.n && e.k !== 'R') nm[e.n] = (nm[e.n] || 0) + e.L;
     const Q = d > 0 ? e.P : e.P.slice().reverse(); for (let k = P.length ? 1 : 0; k < Q.length; k++) P.push(Q[k]);
   }
   const dirt = Math.max(1, len - paved); cv /= dirt; hl /= dirt; vw /= dirt;
   // fun, 1-10: curves, hills and views, plus a little for loops, minus pavement and wide graded roads
   const fun = 1 + .9 * Math.max(0, Math.min(10, 10 * (.42 * lin(cv, 1, 8) + .28 * lin(hl, 1, 8) + .15 * lin(vw, 1, 8.5) + .15 * (1 - rep / len)) - 6 * paved / len - 1.5 * gr / dirt));
-  return { path, P, fun, curve: cv, hill: hl, view: vw, climb: up, fresh: fresh / dirt, keys: [...seen.keys()].map(i => E[i].key), vehicle: o.vehicle, minutes: min, length: len, repeat: rep / len, private: priv, state, dim, paved, unconfirmed: un / len, byDiff, names: Object.entries(nm).sort((a, b) => b[1] - a[1]).map(x => x[0]).slice(0, 4), start: P[0] };
+  return { path, P, fun, curve: cv, hill: hl, view: vw, climb: up, fresh: fresh / dirt, keys: [...seen.keys()].map(i => E[i].key), vehicle: o.vehicle, minutes: min, length: len, repeat: rep / len, private: priv, state, dim, paved, hop, unconfirmed: un / len, byDiff, names: Object.entries(nm).sort((a, b) => b[1] - a[1]).map(x => x[0]).slice(0, 4), start: P[0] };
 }
 
 // The spots along P where you could take the wrong way. at(key) gives the lines leaving that junction. Returns [{i: index in P, t: what to do}]
@@ -328,15 +331,19 @@ export function wholeTrail(net, i) {
   return [...got];
 }
 
-// Streets, used only to get from where you are to a trail. e: [class, one-way, polyline]
+// Streets, used only to get from where you are to a trail. e: [class, one-way, polyline, 1 if it is dirt]
 const STREET = { motorway: 62, trunk: 52, primary: 38, secondary: 38, tertiary: 32, unclassified: 27, residential: 22, living_street: 12, service: 12, link: 35, track: 15 };
+// How much worse a mile of pavement feels than a mile of dirt when picking the way for a dirt bike. Pavement eats knobby tires, so it goes well out of
+// its way for dirt, and busy roads count extra. Land that is switched off still costs more than any of it.
+export const TIRE = { mile: 12, busy: 1.2, land: 120 };
 export class Streets {
-  constructor(d) { this.edges = d.edges.map(e => { const P = decode(e[2]); return { h: d.kinds[e[0]], ow: e[1], P, L: lineLen(P) }; }); }
+  constructor(d) { this.edges = d.edges.map(e => { const P = decode(e[2]); return { h: d.kinds[e[0]], ow: e[1], dirt: !!e[3], P, L: lineLen(P) }; }); }
   // One graph of streets plus the dirt this vehicle may use. fast roads are for the truck only.
   build(net, o, out4) {
     const E = [], ids = new Map(), pos = [], out = [], into = [], road = [], id = p => { const k = nk(p); let v = ids.get(k); if (v === undefined) { v = pos.length; ids.set(k, v); pos.push(p); out.push([]); into.push([]); } return v; };
-    const add = (P, L, t, ow, paved, land = '', slow = 1) => { const i = E.length, a = id(P[0]), b = id(P[P.length - 1]); E.push({ P, L, t, m: land ? t * 6 + 2 : t * slow, a, b, ow, paved, land }); out[a].push(i); into[b].push(i); if (!ow) { out[b].push(i); into[a].push(i); } };
-    for (const e of this.edges) { if (o.vehicle !== 'truck' && (e.h === 'motorway' || e.h === 'trunk')) continue; add(e.P, e.L, miles(e.L) / STREET[e.h] * 60 + .05, e.ow, true); if (!/motorway|service|track/.test(e.h)) road[ids.get(nk(e.P[0]))] = road[ids.get(nk(e.P[e.P.length - 1]))] = 1; }
+    const knob = o.vehicle === 'bike' && !out4;
+    const add = (P, L, t, ow, paved, land = '', slow = 1, busy = 1) => { const i = E.length, a = id(P[0]), b = id(P[P.length - 1]); E.push({ P, L, t, m: land ? (knob ? miles(L) * TIRE.land : t * 6) + 2 : knob && paved ? miles(L) * TIRE.mile * busy + t : t * slow, a, b, ow, paved, land }); out[a].push(i); into[b].push(i); if (!ow) { out[b].push(i); into[a].push(i); } };
+    for (const e of this.edges) { if (o.vehicle !== 'truck' && (e.h === 'motorway' || e.h === 'trunk')) continue; add(e.P, e.L, miles(e.L) / (e.dirt ? Math.min(20, STREET[e.h]) : STREET[e.h]) * 60 + .05, e.ow, !e.dirt, '', 1, /primary|secondary|link/.test(e.h) ? TIRE.busy : 1); if (!/motorway|service|track/.test(e.h)) road[ids.get(nk(e.P[0]))] = road[ids.get(nk(e.P[e.P.length - 1]))] = 1; }
     // some trail systems can only be reached over land that is switched off for rides: used when there is no other way, and reported
     const any = { ...o, priv: true, state: true, diff: out4 ? 4 : Math.max(3, o.diff) };
     for (const e of net.edges) if (e.k !== 'R' && usable(e, any)) add(e.P, e.L, minutes(e, o.vehicle) * (out4 ? 1 : 1.3), 0, false, e.pv === 'P' && !o.priv || e.pv === 'S' && !o.state ? e.pv : '', out4 && e.d > 2 ? e.d - 1 : 1);
@@ -360,10 +367,10 @@ export class Streets {
     for (const s of this.snap(g, from)) {
       const r = this.flood(g, s, false, null); let c = 0; for (const x of r.D) if (x < Infinity) c++; if (c > most) { most = c; best = { r, s }; } if (c > g.pos.length * .5) break;
     }
-    if (!best) return null; const { r, s } = best, n = g.pos.length, min = new Float64Array(n).fill(Infinity), land = new Float64Array(n), e0 = g.E[s.i], done = new Uint8Array(n);
-    const walk = v => { const st = []; while (!done[v] && r.by[v] >= 0) { st.push(v); const e = g.E[r.by[v]]; v = e.a === v ? e.b : e.a; } if (!done[v]) { done[v] = 1; if (r.by[v] === -2) min[v] = e0.t * (v === e0.b ? 1 - s.at / Math.max(1, e0.L) : s.at / Math.max(1, e0.L)); } while (st.length) { const u = st.pop(), e = g.E[r.by[u]], p = e.a === u ? e.b : e.a; min[u] = min[p] + e.t; land[u] = land[p] + (e.land ? e.L : 0); done[u] = 1; } };
-    const m = new Float64Array(net.pos.length).fill(Infinity), l = new Float64Array(net.pos.length);
-    net.pos.forEach((p, i) => { const v = g.ids.get(nk(p)); if (v === undefined || r.D[v] === Infinity) return; walk(v); m[i] = min[v]; l[i] = land[v]; }); return { min: m, land: l };
+    if (!best) return null; const { r, s } = best, n = g.pos.length, min = new Float64Array(n).fill(Infinity), land = new Float64Array(n), pave = new Float64Array(n), e0 = g.E[s.i], done = new Uint8Array(n);
+    const walk = v => { const st = []; while (!done[v] && r.by[v] >= 0) { st.push(v); const e = g.E[r.by[v]]; v = e.a === v ? e.b : e.a; } if (!done[v]) { done[v] = 1; if (r.by[v] === -2) min[v] = e0.t * (v === e0.b ? 1 - s.at / Math.max(1, e0.L) : s.at / Math.max(1, e0.L)); } while (st.length) { const u = st.pop(), e = g.E[r.by[u]], p = e.a === u ? e.b : e.a; min[u] = min[p] + e.t; land[u] = land[p] + (e.land ? e.L : 0); pave[u] = pave[p] + (e.paved ? e.L : 0); done[u] = 1; } };
+    const m = new Float64Array(net.pos.length).fill(Infinity), l = new Float64Array(net.pos.length), v2 = new Float64Array(net.pos.length);
+    net.pos.forEach((p, i) => { const v = g.ids.get(nk(p)); if (v === undefined || r.D[v] === Infinity) return; walk(v); m[i] = min[v]; l[i] = land[v]; v2[i] = pave[v]; }); return { min: m, land: l, paved: v2 };
   }
   // The fastest way from where you are to a real road, or to a given spot. Null if there is none.
   exit(net, o, from, to) {
@@ -392,9 +399,9 @@ export class Streets {
   // t: a node, or a test for the first node that will do
   walk(g, s, t, rev) {
     const e0 = g.E[s.i], f = s.at / Math.max(1, e0.L), { by, end } = this.flood(g, s, rev, typeof t === 'function' ? t : u => u === t); if (end < 0) return null; t = end;
-    const legs = []; let u = t, paved = 0, L = 0, min = 0, land = { P: 0, S: 0 }; while (by[u] >= 0) { const e = g.E[by[u]], v = e.a === u ? e.b : e.a; legs.push(e.b === u ? e.P : e.P.slice().reverse()); L += e.L; if (e.paved) paved += e.L; min += e.t; if (e.land) land[e.land] += e.L; u = v; }
-    const stub = u === e0.b ? [s.x, ...e0.P.slice(s.k)] : [s.x, ...e0.P.slice(0, s.k).reverse()]; legs.push(stub); const sl = lineLen(stub); L += sl; min += e0.t * (u === e0.b ? 1 - f : f); if (e0.paved) paved += sl;
+    const legs = []; let u = t, paved = 0, run = 0, long = 0, L = 0, min = 0, land = { P: 0, S: 0 }; while (by[u] >= 0) { const e = g.E[by[u]], v = e.a === u ? e.b : e.a; legs.push(e.b === u ? e.P : e.P.slice().reverse()); L += e.L; if (e.paved) { paved += e.L; run += e.L; long = Math.max(long, run); } else if (e.L > 60) run = 0; min += e.t; if (e.land) land[e.land] += e.L; u = v; }
+    const stub = u === e0.b ? [s.x, ...e0.P.slice(s.k)] : [s.x, ...e0.P.slice(0, s.k).reverse()]; legs.push(stub); const sl = lineLen(stub); L += sl; min += e0.t * (u === e0.b ? 1 - f : f); if (e0.paved) { paved += sl; long = Math.max(long, run + sl); }
     let P = []; for (const q of legs.reverse()) for (const x of q) if (!P.length || dist(P[P.length - 1], x) > .5) P.push(x);
-    if (rev) P.reverse(); return { P, L, minutes: min, paved, land, forks: forks(P, g.at) };
+    if (rev) P.reverse(); return { P, L, minutes: min, paved, long, land, forks: forks(P, g.at) };
   }
 }

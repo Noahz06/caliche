@@ -225,7 +225,7 @@ function rideSheet() {
   open(`<h2>Pick me a ride</h2>
     <h3>What are you feeling?</h3><div class="moods">${Object.entries(MOODS).map(([k, m]) => `<button data-a="mood" data-v="${k}" aria-pressed="${o.mood === k}">${m.t}</button>`).join('')}</div><p class="soft">${MOODS[o.mood].s}</p>
     <h3>How far will you drive?</h3>${seg('far', o.far, Object.entries(FAR).map(([k, f]) => [k, f[0]]))}<p class="soft">${o.center && o.far !== 'any' ? FAR[o.far][1].replace('you', 'the middle of the map') : FAR[o.far][1]}</p>
-    <h3>Riding</h3>${seg('vehicle', o.vehicle, Object.entries(VEH))}
+    <h3>Riding</h3>${seg('vehicle', o.vehicle, Object.entries(VEH))}${o.vehicle === 'bike' ? '<p class="soft">Stays off pavement as much as it can, on the ride and on the way there.</p>' : ''}
     <h3>Time on the dirt</h3><div class="dur"><output id="dv">${dur(o.minutes)}</output><input type="range" id="dr" min="30" max="360" step="15" value="${o.minutes}" aria-label="Time on the dirt"></div>
     <div style="margin-top:10px">${tog('fresh', 'Somewhere new', 'Favors trails you haven’t ridden.')}</div>
     <details id="more" ${more ? 'open' : ''}><summary>More options</summary>
@@ -243,7 +243,7 @@ async function roll(from, again, place) {
   }
   if (b) { b.disabled = true; b.textContent = 'Looking…'; } await new Promise(r => setTimeout(r, 30));
   const stop = t => { if (b) { b.disabled = false; b.textContent = was; } if (t) toast(t); };
-  if (home) { if (!await loadStreets()) return stop(); q.drive = streets.reach(net, q, home); if (!q.drive) return stop('No road on the map near there. Try Anywhere.'); plans = FAR[o.far][2].map(band => ({ band })); }
+  if (home) { if (!await loadStreets()) return stop(); q.drive = streets.reach(net, q, home); if (!q.drive) return stop('No road on the map near there. Try Anywhere.'); plans = [...FAR[o.far][2], ...(o.vehicle === 'bike' && o.far !== 'far' ? [[0, 999]] : [])].map(band => ({ band })); }   // staying on dirt can take a bike longer than the distance asked for
   const r = choices(net, q, plans);
   if (r.fail) return stop(r.fail === 'near' ? (place ? `No ride that fits goes near ${place}. Try more time, or allow private or state land.` : from ? 'Nothing that fits starts here. Try a shorter ride, or allow private or state land.' : 'No trails that fit are that far from you. Try another distance.') : 'Couldn’t build a ride like that. Try less time, another distance or a harder level.');
   const [lo, hi] = home ? FAR[o.far][2][0] : [], nid = x => net.ids.get(x.P[0].map(c => c.toFixed(5)).join(',')), missed = home && r.rides.some(x => q.drive.min[nid(x)] < lo || q.drive.min[nid(x)] > hi);
@@ -258,7 +258,11 @@ async function findMe() {
   if (gps.p[0] < BOX[0] || gps.p[0] > BOX[2] || gps.p[1] < BOX[1] || gps.p[1] > BOX[3]) { toast('You are outside the mapped area.'); return false; } return true;
 }
 // the way from where you are to the trail, and back. Never saved or shared, so your home stays off files you send.
-function way(r) { if (origin && streets && !r.way) r.way = streets.route(net, { ...S.opts, vehicle: r.vehicle }, origin, r.P[0]); return r.way; }
+function way(r) {
+  if (!origin || !streets || r.way) return r.way; const o = { ...S.opts, vehicle: r.vehicle }; r.way = streets.route(net, o, origin, r.P[0]);
+  if (r.way && r.vehicle === 'bike' && !o.state && r.way.there.paved > 1600) { const b = streets.route(net, { ...o, state: true }, origin, r.P[0]); r.less = b && r.way.there.paved - b.there.paved > 1600 ? b.there.paved : null; } else r.less = null;   // would state land save a lot of pavement?
+  return r.way;
+}
 function clearRide() { ride = null; picks = []; setSrc('ride', []); }
 function drawRide() { const w = ride.way; setSrc('ride', [...picks.filter(r => r !== ride).map(r => line(r.P, { leg: 2 })), ...(w ? [line(w.home.P, { leg: 1 }), line(w.there.P, { leg: 1 })] : []), line(ride.P, { leg: 0 }), point(ride.P[0])]); }
 const rideName = r => r.name || r.title || `${r.repeat > .3 ? 'Out and back' : 'Loop'} near ${near(r.P[Math.floor(r.P.length / 2)])}`;
@@ -268,7 +272,7 @@ function tags(r) {
   return `<p class="tags">${T.map(t => `<span>${t}</span>`).join('')}</p>`;
 }
 const card = r => `<article class="card"><h2>${esc(rideName(r))}</h2>
-  <p class="soft">${VEH[r.vehicle]}. ${r.drive !== undefined ? `${dur(Math.max(5, r.drive))} drive to the start` : 'Starts near ' + esc(near(r.P[0]))}${r.names.length ? '. Takes in ' + esc(r.names.slice(0, 2).join(' and ')) : ''}.</p>
+  <p class="soft">${VEH[r.vehicle]}. ${r.drive !== undefined ? `${dur(Math.max(5, r.drive))} ${r.vehicle === 'bike' ? 'ride' : 'drive'} to the start` : 'Starts near ' + esc(near(r.P[0]))}${r.names.length ? '. Takes in ' + esc(r.names.slice(0, 2).join(' and ')) : ''}.</p>
   <div class="nums">${r.fun ? `<div class="fun"><b>${r.fun.toFixed(1)}</b>fun score</div>` : ''}<div><b>${mi(r.length)}</b>total</div><div><b>${dur(r.minutes)}</b>on the trail</div></div>${tags(r)}</article>`;
 function showRide(keepView) {
   if (!picks.includes(ride)) picks = [ride]; const many = picks.length > 1;
@@ -279,7 +283,7 @@ function showRide(keepView) {
 }
 function detail(keepView) {
   const r = ride, tot = r.byDiff.reduce((a, b) => a + b, 0) || 1, saved = S.rides.some(x => x.id === r.id && r.id), s = r.P[0], notes = [], W = r.way, trip = W ? W.there.minutes + r.minutes + W.home.minutes : r.minutes;
-  const band = !lastFrom && r.drive !== undefined && FAR[S.opts.far][2]?.[0]; if (band && (r.drive < band[0] || r.drive > band[1])) notes.push(r.state1 ? 'The closer rides are on state trust land, which is off and needs a recreation permit. <button class="lnk" data-a="stateon">Allow it and look again</button><br>' : 'Not much fits at the distance you picked, so this one is outside it.');
+  const band = !lastFrom && r.drive !== undefined && FAR[S.opts.far][2]?.[0]; if (band && (r.drive < band[0] || r.drive > band[1])) notes.push(r.state1 && !S.opts.state ? 'The closer rides are on state trust land, which is off and needs a recreation permit. <button class="lnk" data-a="stateon">Allow it and look again</button><br>' : 'Not much fits at the distance you picked, so this one is outside it.');
   if (r.asked && r.minutes < r.asked * .8) notes.push(`Shorter than you asked. This is about as much as connects with these settings${r.vehicle === 'truck' ? '' : ' without riding on pavement'}.`);
   const sun = sunset(), now = Date.now(); if (now < sun && now + trip * 6e4 > sun) notes.push(`Start now and you’d finish after sunset, which is at ${clock(sun)}.`); else if (now > sun) notes.push('The sun is already down.');
   const hit = r.id && S.blocks.find(b => (b.v === 'bike' || b.v === r.vehicle) && onLine(r.P, b.p).d < 15); if (hit) notes.push(`You marked ${WHY[hit.why][1]} on this ride on ${day(hit.t)}.`);
@@ -291,7 +295,8 @@ function detail(keepView) {
   if (r.repeat > .12) notes.push(`About ${Math.round(r.repeat * 100)}% is ground you cover twice.`);
   if (W && W.there.land.P > 30) notes.push(`The way there crosses ${mi(W.there.land.P)} of private land. There may be a gate.`);
   if (W && W.there.land.S > 30) notes.push(`The way there crosses ${mi(W.there.land.S)} of state trust land (permit needed).`);
-  if (W && r.vehicle !== 'truck' && W.there.paved > 300) notes.push(`${mi(W.there.paved)} of the way there is on streets, where a machine without a plate usually isn’t legal. You may want to trailer it.`);
+  if (W && r.vehicle === 'bike' && r.less != null) notes.push(`Crossing state trust land would cut the pavement on the way to ${r.less < 160 ? 'almost nothing' : mi(r.less)}. ${r.state1 && r.drive !== undefined && notes.some(n => n.includes('stateon')) ? '' : 'It needs a recreation permit. <button class="lnk" data-a="stateway">Allow it and use that way</button><br>'}`);
+  if (W && r.vehicle !== 'truck' && W.there.paved > 300) notes.push(r.vehicle === 'bike' ? `${mi(W.there.paved)} of the way there is paved, ${W.there.long > W.there.paved * .95 ? 'all in one stretch' : `${mi(W.there.long)} at the most in a row`}. A bike without a plate usually isn’t legal on streets, so you may want to trailer it.` : `${mi(W.there.paved)} of the way there is on streets, where a machine without a plate usually isn’t legal. You may want to trailer it.`);
   $('#rd').innerHTML = `<div class="act" style="margin-top:12px"><button class="btn pri" data-a="go">Start this ride</button><button class="btn${r.map === photos() ? ' on' : ''}" id="b-map" data-a="savemap">${mapBtn(r)}</button>${r.id ? '' : `<button class="btn" data-a="again">${picks.length > 1 ? 'Show me others' : 'Another one'}</button>`}<button class="btn${saved ? ' on' : ''}" data-a="keep">${saved ? 'Saved' : 'Save'}</button>${saved ? '<button class="btn" data-a="rateit">I rode this</button>' : ''}</div>
     ${W ? `<p class="way"><i></i><span>${S.opts.center ? 'From the middle of the map' : 'From here'} to the trail is <b>${mi(W.there.L)}, about ${dur(Math.max(5, W.there.minutes))}</b>. Door to door, the whole trip is about ${dur(trip)}.</span></p>` : ''}${notes.length ? `<div class="note">${notes.join(' ')}</div>` : ''}
     <div class="mix" style="margin-top:16px">${[1, 2, 3, 4].filter(d => r.byDiff[d] / tot > .005).map(d => `<i class="d${d}" style="flex:${r.byDiff[d]}"></i>`).join('')}</div>
@@ -309,7 +314,7 @@ function sunset(d = new Date()) {
 const clock = t => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 function keep() {
   if (ride.id && S.rides.some(x => x.id === ride.id)) return toast('Already saved.');
-  ride.id = 'r' + Date.now().toString(36); const { path, score, way, fit, bad, wide, rank, drive, fresh, state1, title, asked, saving, ...r } = ride; ride.name = rideName(ride); ride.pm = r.pm = paceOf(r.vehicle); r.name = rideName(ride); r.P = r.P.map(p => [+p[0].toFixed(5), +p[1].toFixed(5)]); S.rides.unshift(r); save(); showRide(true); toast('Ride saved.');
+  ride.id = 'r' + Date.now().toString(36); const { path, score, way, less, fit, bad, wide, rank, drive, fresh, state1, title, asked, saving, ...r } = ride; ride.name = rideName(ride); ride.pm = r.pm = paceOf(r.vehicle); r.name = rideName(ride); r.P = r.P.map(p => [+p[0].toFixed(5), +p[1].toFixed(5)]); S.rides.unshift(r); save(); showRide(true); toast('Ride saved.');
 }
 async function gpx(name, P) {
   const f = new File([`<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Caliche" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(name)}</name><trkseg>${P.map(p => `<trkpt lat="${p[1].toFixed(5)}" lon="${p[0].toFixed(5)}"/>`).join('')}</trkseg></trk></gpx>`], name.replace(/[^\w]+/g, '-').toLowerCase() + '.gpx', { type: 'application/gpx+xml' }); share(f);
@@ -359,7 +364,7 @@ addEventListener('pagehide', () => live(true));
 const LIVE = 'caliche.live', LIVE_P = 'caliche.live.path'; let liveAt = 0;
 const drop = () => { try { localStorage.removeItem(LIVE); localStorage.removeItem(LIVE_P); } catch { } };
 function liveKeep() {
-  const g = going, { path, score, way, fit, bad, wide, rank, drive, fresh, state1, asked, saving, ...r } = g.r || {};
+  const g = going, { path, score, way, less, fit, bad, wide, rank, drive, fresh, state1, asked, saving, ...r } = g.r || {};
   try { localStorage.setItem(LIVE_P, JSON.stringify({ P: g.P.slice(g.i0, g.i1 + 1), r: g.r ? r : null, min: g.legs[1], out: g.out || '' })); } catch { }
 }
 function live(now) {
@@ -588,6 +593,7 @@ const ACT = {
   dot(b) { const C = $('.cards'); C.scrollTo({ left: C.children[b.dataset.v].offsetLeft - C.children[0].offsetLeft, behavior: 'smooth' }); },
   rateit() { rate = null; fresh = 0; rateSheet(0); }, thumb(b) { rate.up = +b.dataset.v; redo(rateSheet); }, wish(b) { const k = b.dataset.v; rate.wish[k] = !rate.wish[k]; if (rate.wish[k] && k === 'hard') rate.wish.soft = false; if (rate.wish[k] && k === 'soft') rate.wish.hard = false; redo(rateSheet); }, rated: saveRating, norate() { rate = null; showRide(); },
   rodeall() { const K = new Set(ride.keys); for (const e of net.edges) if (K.has(e.key) && e.k !== 'R') S.ridden[e.key] = 1; save(); paintRode(); toast('Marked as ridden.'); redo(rateSheet); },
+  stateway() { S.opts.state = true; save(); for (const x of picks) x.way = null; if (way(ride) && ride.drive !== undefined) ride.drive = ride.way.there.minutes; showRide(); },
   stateon() { S.opts.state = true; save(); roll(lastFrom, false, lastPlace); },
   forget() { if (!confirm('Forget what your ratings taught the ride picker?')) return; S.taste = { ...DEF.taste }; S.like = {}; save(); savedSheet(); }, gpx() { gpx(rideName(ride), ride.P); },
   ridden() { const ids = wholeTrail(net, sel), on = ids.every(j => ridden(net.edges[j])); for (const j of ids) { const e = net.edges[j]; if (on) { delete S.ridden[e.key]; for (const k of e.was || []) delete S.ridden[k]; } else S.ridden[e.key] = 1; } save(); paintRode(); showTrail(sel); },
