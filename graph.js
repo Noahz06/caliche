@@ -27,12 +27,12 @@ const nk = p => p[0].toFixed(5) + ',' + p[1].toFixed(5);
 export class Network {
   constructor(data) {
     this.names = data.names;
-    this.base = data.edges.map((e, i) => ({ i, k: e[0], c: e[1], pv: e[2], src: e[3], guess: e[4], d: e[5], n: data.names[e[6]], L: e[7], P: decode(e[8]), key: hash(e[8]), w: e[9] || 0, was: e[10] || '' }));   // w: 0 not measured, 1 looks tight, 2 in between, 3 wide. was: this piece's key in older map data
+    this.base = data.edges.map((e, i) => ({ i, k: e[0], c: e[1], pv: e[2], src: e[3], guess: e[4], d: e[5], n: data.names[e[6]], L: e[7], P: decode(e[8]), key: hash(e[8]), w: e[9] || 0, was: e[10] ? e[10].split(',') : [] }));   // w: 0 not measured, 1 looks tight, 2 in between, 3 wide. was: this piece's keys in older map data
     this.rebuild([], {});
   }
   // mine: [{id, name, kind, P}], over: {key: {k, d, gone}}
   rebuild(mine, over) {
-    let E = this.base.map(e => { const o = over[e.key] || (e.was && over[e.was]); return o ? { ...e, k: o.k || e.k, w: o.k ? 0 : e.w, d: o.d || e.d, gone: !!o.gone, guess: o.k ? 0 : e.guess } : e; });
+    let E = this.base.map(e => { let o = over[e.key]; for (const k of e.was) o ||= over[k]; return o ? { ...e, k: o.k || e.k, w: o.k ? 0 : e.w, d: o.d || e.d, gone: !!o.gone, guess: o.k ? 0 : e.guess } : e; });
     for (const t of mine) E = this.attach(E, t);
     this.edges = E.map((e, i) => (e.i === i ? e : { ...e, i }));
     const ids = new Map(), pos = [], adj = [];
@@ -142,7 +142,7 @@ export function generate(net, o) {
   while (tries < 320 && (Date.now() - t0 < 700 || tries < 12)) {
     tries++;
     const s = pickStart(), cost = new Float64Array(E.length);
-    for (const e of E) if (ok[e.i]) cost[e.i] = T[e.i] * (.6 + rnd() * 1.1) * (e.k === 'R' ? 2.2 : 1) * (e.d === o.diff ? .45 : e.k === 'G' && o.diff > 1 ? 1.5 : 1);
+    for (const e of E) if (ok[e.i]) cost[e.i] = T[e.i] * (.6 + rnd() * 1.1) * (e.k === 'R' ? 6 : 1) * (e.d === o.diff ? .45 : e.k === 'G' && o.diff > 1 ? 1.5 : 1);
     const legs = rnd() < .5 ? 3 : 2, r1 = sssp(net, ok, T, s, want * .6, cost, -1), cand = [];
     const lo = want * (legs === 3 ? .2 : .32), hi = want * (legs === 3 ? .42 : .56);
     for (let v = 0; v < N; v++) if (r1.by[v] >= 0 && r1.M[v] >= lo && r1.M[v] <= hi) cand.push(v);
@@ -160,15 +160,27 @@ export function generate(net, o) {
     const R = describe(net, path, o), off = Math.abs(R.minutes - want) / want;
     if (off > .45) continue;
     const hit = R.byDiff[o.diff] / Math.max(1, R.minutes);
-    R.score = 2.4 * off + 1.6 * R.repeat - (o.diff > 1 ? 1.8 * Math.min(1, hit * (o.diff > 2 ? 2.5 : 1.4)) : 0) + .9 * R.paved / R.length;
+    R.score = 2.4 * off + 1.6 * R.repeat - (o.diff > 1 ? 1.8 * Math.min(1, hit * (o.diff > 2 ? 2.5 : 1.4)) : 0) + 2.5 * R.paved / R.length;
     found.push(R);
   }
   if (!found.length) return { fail: 'short' };
   // time asked for comes first: only look further off when nothing lands close
   const off = r => Math.abs(r.minutes - want) / want; let L = [];
+  for (const cap of [.12, .25, .4]) { const few = found.filter(r => r.paved / r.length <= cap); if (few.length >= 4) { found.splice(0, found.length, ...few); break; } }   // this is about dirt: drop the road-heavy ones whenever enough others exist
   for (const lim of [.1, .18, .28, .45]) { L = found.filter(r => off(r) <= lim); if (L.length >= 3) break; }
   L.sort((a, b) => a.score - b.score);
   return { ride: L[Math.floor(rnd() * Math.min(4, L.length))], tried: tries, found: found.length };
+}
+
+// Look for an all-dirt ride first, then a little farther out, and use paved links only when nothing else is long enough.
+export function pick(net, o, wider) {
+  const R = [o.radius, ...(o.from && wider ? wider : [])], plans = []; if (o.vehicle === 'truck' && o.paved) for (const r of R) plans.push([false, r]); for (const r of R) plans.push([o.paved, r]);
+  let best = null, fail = null;
+  for (const [paved, radius] of plans) {
+    const g = generate(net, { ...o, paved, radius }); if (!g.ride) { fail ||= g; continue; }
+    const r = g.ride, short = Math.max(0, 1 - r.minutes / o.minutes), bad = Math.max(0, short - .2) * 2 + r.paved / r.length; if (!best || bad < best.bad) best = { bad, ride: r }; if (bad < .12) break;
+  }
+  return best ? { ride: best.ride } : fail;
 }
 
 export function describe(net, path, o) {
@@ -192,4 +204,46 @@ export function wholeTrail(net, i) {
     }
   }
   return [...got];
+}
+
+// Streets, used only to get from where you are to a trail. e: [class, one-way, polyline]
+const STREET = { motorway: 62, trunk: 52, primary: 38, secondary: 38, tertiary: 32, unclassified: 27, residential: 22, living_street: 12, service: 12, link: 35, track: 15 };
+export class Streets {
+  constructor(d) { this.edges = d.edges.map(e => { const P = decode(e[2]); return { h: d.kinds[e[0]], ow: e[1], P, L: lineLen(P) }; }); }
+  // One graph of streets plus the dirt this vehicle may use. fast roads are for the truck only.
+  build(net, o) {
+    const E = [], ids = new Map(), pos = [], out = [], into = [], id = p => { const k = nk(p); let v = ids.get(k); if (v === undefined) { v = pos.length; ids.set(k, v); pos.push(p); out.push([]); into.push([]); } return v; };
+    const add = (P, L, t, ow, paved, land = '') => { const i = E.length, a = id(P[0]), b = id(P[P.length - 1]); E.push({ P, L, t, m: land ? t * 6 + 2 : t, a, b, ow, paved, land }); out[a].push(i); into[b].push(i); if (!ow) { out[b].push(i); into[a].push(i); } };
+    for (const e of this.edges) { if (o.vehicle !== 'truck' && (e.h === 'motorway' || e.h === 'trunk')) continue; add(e.P, e.L, miles(e.L) / STREET[e.h] * 60 + .05, e.ow, true); }
+    // some trail systems can only be reached over land that is switched off for rides: used when there is no other way, and reported
+    const any = { ...o, priv: true, state: true, diff: Math.max(3, o.diff) };
+    for (const e of net.edges) if (e.k !== 'R' && usable(e, any)) add(e.P, e.L, minutes(e, o.vehicle) * 1.3, 0, false, e.pv === 'P' && !o.priv || e.pv === 'S' && !o.state ? e.pv : '');
+    return { E, pos, ids, out, into };
+  }
+  // The way there and the way home. from: where you are, to: a spot on the network. Null if they don't connect.
+  route(net, o, from, to) {
+    const g = this.build(net, o), t = g.ids.get(nk([+to[0].toFixed(5), +to[1].toFixed(5)])) ?? g.ids.get(nk(to)); if (t === undefined) return null;
+    const near = []; for (let i = 0; i < g.E.length; i++) {
+      const e = g.E[i], pad = e.L / KX + .02; if (Math.abs(e.P[0][0] - from[0]) > pad || Math.abs(e.P[0][1] - from[1]) > pad) continue;
+      let c = 0, b = null; for (let k = 1; k < e.P.length; k++) {
+        const p = e.P[k - 1], q = e.P[k], dx = (q[0] - p[0]) * KX, dy = (q[1] - p[1]) * KY, l = dx * dx + dy * dy, f = l ? Math.max(0, Math.min(1, ((from[0] - p[0]) * KX * dx + (from[1] - p[1]) * KY * dy) / l)) : 0, x = [p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])], d = dist(from, x);
+        if (!b || d < b.d) b = { d, k, x, at: c + f * Math.sqrt(l) }; c += Math.sqrt(l);
+      }
+      if (b.d < 1500) near.push({ i, ...b });
+    }
+    near.sort((a, b) => a.d - b.d);
+    for (const s of near.slice(0, 12)) { const there = this.walk(g, s, t, false), home = there && this.walk(g, s, t, true); if (home) return { there, home, off: s.d }; }   // the nearest street might be cut off, so try a few
+    return null;
+  }
+  walk(g, s, t, rev) {
+    const n = g.pos.length, D = new Float64Array(n).fill(Infinity), by = new Int32Array(n).fill(-1), h = new Heap(), e0 = g.E[s.i], f = s.at / Math.max(1, e0.L);
+    // leaving the start point: forward to b, or back to a when it is not one-way (the other way round when heading home)
+    const put = (v, c) => { if (c < D[v]) { D[v] = c; by[v] = -2; h.push(c, v); } }; if (!e0.ow || !rev) put(e0.b, e0.m * (1 - f)); if (!e0.ow || rev) put(e0.a, e0.m * f);
+    while (h.a.length) { const [d, u] = h.pop(); if (d > D[u]) continue; if (u === t) break; for (const i of (rev ? g.into : g.out)[u]) { const e = g.E[i], v = e.a === u ? e.b : e.a, c = d + e.m; if (c < D[v]) { D[v] = c; by[v] = i; h.push(c, v); } } }
+    if (D[t] === Infinity) return null;
+    const legs = []; let u = t, paved = 0, L = 0, min = 0, land = { P: 0, S: 0 }; while (by[u] >= 0) { const e = g.E[by[u]], v = e.a === u ? e.b : e.a; legs.push(e.b === u ? e.P : e.P.slice().reverse()); L += e.L; if (e.paved) paved += e.L; min += e.t; if (e.land) land[e.land] += e.L; u = v; }
+    const stub = u === e0.b ? [s.x, ...e0.P.slice(s.k)] : [s.x, ...e0.P.slice(0, s.k).reverse()]; legs.push(stub); const sl = lineLen(stub); L += sl; min += e0.t * (u === e0.b ? 1 - f : f); if (e0.paved) paved += sl;
+    let P = []; for (const q of legs.reverse()) for (const x of q) if (!P.length || dist(P[P.length - 1], x) > .5) P.push(x);
+    if (rev) P.reverse(); return { P, L, minutes: min, paved, land };
+  }
 }

@@ -1,10 +1,10 @@
 import * as ML from './vendor/maplibre-gl.mjs';
-import { Network, generate, wholeTrail, describe, dist, lineLen, miles, BOX, SPEED } from './graph.js';
+import { Network, Streets, pick, wholeTrail, describe, dist, lineLen, miles, BOX, SPEED } from './graph.js';
 
 const $ = s => document.querySelector(s), esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const KEY = 'caliche.v1';
 const DEF = { opts: { vehicle: 'truck', minutes: 90, diff: 2, start: 'any', priv: false, state: false, paved: true, tight: false }, mine: [], over: {}, ridden: {}, rides: [], base: 'sat', hide: {}, land: false };
-let S; try { S = { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; S.opts = { ...DEF.opts, ...S.opts }; } catch { S = structuredClone(DEF); }
+let S; try { S = { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; S.opts = { ...DEF.opts, ...S.opts }; if (S.opts.start === 'gps') S.opts.start = 'here'; } catch { S = structuredClone(DEF); }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { toast('Your phone would not save that. Storage may be full.'); } };
 
 const DIFF = ['', 'Easy', 'Medium', 'Hard', 'Extreme'], VEH = { truck: 'Bronco', sxs: 'Side-by-side', bike: 'Dirt bike' };
@@ -26,11 +26,11 @@ const tight = e => e.k === 'T' && e.w === 1;   // tagged as a track, but narrow 
 const cls = e => e.src === 'Y' ? 'Y' : e.c ? 'X' : e.k === 'F' ? 'F' : e.k === 'R' ? 'R' : e.src === 'S' ? 'H' : tight(e) ? 'N' : e.k;
 const shown = e => !S.hide[cls(e)] && !(e.pv && !e.c && S.hide[e.pv]);
 const WIDE = ['', 'looks narrow in the photos', 'could be tight for a full-size vehicle', 'looks wide enough for a full-size vehicle'];
-const ridden = e => S.ridden[e.key] || (e.was && S.ridden[e.was]);
+const ridden = e => S.ridden[e.key] || e.was?.some(k => S.ridden[k]);
 const mi = m => { const v = miles(m); return (v < 10 ? v.toFixed(1) : Math.round(v)) + ' mi'; };
 const dur = m => { m = Math.round(m / 5) * 5; const h = Math.floor(m / 60), r = m % 60; return (h ? h + ' h' : '') + (h && r ? ' ' : '') + (r || !h ? r + ' min' : ''); };
 
-let net, data, map, ride = null, sel = null, gps = null, follow = false, going = null, draw = null, watch = null, wake = null, puck = null, mode = '';
+let streets = null, net, data, map, ride = null, sel = null, gps = null, follow = false, going = null, draw = null, watch = null, wake = null, puck = null, mode = '';
 
 let tt; function toast(t) { const e = $('#toast'); e.textContent = t; e.hidden = false; clearTimeout(tt); tt = setTimeout(() => e.hidden = true, 3600); }
 function open(html, m) { mode = m; $('#body').innerHTML = html; $('#sheet').hidden = false; $('#sheet').scrollTop = 0; }
@@ -75,7 +75,7 @@ function style() {
       { id: 'found', type: 'line', source: 'net', filter: ['==', ['get', 'z'], 'H'], paint: { 'line-color': ['match', ['get', 'k'], 'N', COL.N, COL.T], 'line-width': w(1, 2.8, 6), 'line-dasharray': [2.6, 1.3] } },
       { id: 'closed', type: 'line', source: 'net', filter: ['==', ['get', 'z'], 'X'], paint: { 'line-color': COL.X, 'line-width': w(.8, 2.2, 5), 'line-dasharray': [2, 1.6] } },
       { id: 'ride-case', type: 'line', source: 'ride', layout: round, paint: { 'line-color': '#fff', 'line-width': w(7, 11, 18) } },
-      { id: 'ride', type: 'line', source: 'ride', layout: round, paint: { 'line-color': '#e8480c', 'line-width': w(4, 6.5, 11) } },
+      { id: 'ride', type: 'line', source: 'ride', layout: round, paint: { 'line-color': ['match', ['get', 'leg'], 1, '#1c7ed6', '#e8480c'], 'line-width': w(4, 6.5, 11) } },
       { id: 'ride-dir', type: 'symbol', source: 'ride', filter: ['==', ['geometry-type'], 'LineString'], layout: { 'symbol-placement': 'line', 'symbol-spacing': 90, 'icon-image': 'arrow', 'icon-size': .5, 'icon-allow-overlap': true, 'icon-rotation-alignment': 'map' } },
       { id: 'ride-start', type: 'circle', source: 'ride', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 9, 'circle-color': '#2b7a3d', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } },
       { id: 'draw', type: 'line', source: 'draw', layout: round, filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': COL.Y, 'line-width': 5 } },
@@ -128,7 +128,7 @@ function showTrail(i, zoom) {
   open(`<h2>${esc(e.n || (e.src === 'S' ? 'Unmapped track' : e.k === 'F' ? 'Unnamed foot trail' : 'Unnamed trail'))}</h2>
     <p class="soft">Near ${esc(near(mid))}. ${esc(who)}${who && e.guess ? ' (my guess)' : ''}${who ? '.' : ''}${wide ? ' It ' + WIDE[wide] + '.' : ''}</p>
     <div class="nums"><div><b>${mi(L)}</b>long</div>${e.k === 'F' || e.c ? '' : `<div><b>${DIFF[e.d]}</b>${S.over[e.key]?.d ? 'you rated it' : 'estimated'}</div>`}</div>${note}
-    ${e.c ? '' : `<div class="act">${e.k === 'F' ? '' : `<button class="btn${rid ? ' on' : ''}" data-a="ridden">${rid ? 'Ridden' : 'Mark as ridden'}</button><button class="btn" data-a="here">Ride from here</button>`}<button class="btn" data-a="edit">Fix this trail</button></div>`}
+    ${e.c ? '' : `<div class="act">${e.k === 'F' ? '' : `<button class="btn${rid ? ' on' : ''}" data-a="ridden">${rid ? 'Ridden' : 'Mark as ridden'}</button><button class="btn" data-a="here">Find a ride here</button>`}<button class="btn" data-a="edit">Fix this trail</button></div>`}
     <div class="act"><a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${mid[1]},${mid[0]}&dirflg=d">Directions</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps?t=k&z=17&q=${mid[1]},${mid[0]}">Google satellite</a></div>
     <p class="soft" style="margin-top:14px">Source: ${SRC[e.src]}.</p>`, 'trail');
   if (zoom) fit(ids.flatMap(j => E[j].P));
@@ -151,25 +151,40 @@ function rideSheet() {
     <h3>Riding</h3>${seg('vehicle', o.vehicle, Object.entries(VEH))}
     <h3>Time on the dirt</h3><div class="dur"><output id="dv">${dur(o.minutes)}</output><input type="range" id="dr" min="30" max="360" step="15" value="${o.minutes}" aria-label="Time on the dirt"></div>
     <h3>Up to this hard</h3>${seg('diff', o.diff, [1, 2, 3, 4].map(d => [d, DIFF[d]]))}
-    <h3>Start</h3>${seg('start', o.start, [['any', 'Anywhere'], ['gps', 'Near me'], ['map', 'Map center']])}
-    <div style="margin-top:16px">${tog('priv', 'Allow private land', 'Off: rides stay off trails that cross it.')}${tog('state', 'Allow state trust land', 'Legally needs a recreation permit.')}${o.vehicle === 'bike' ? '' : tog('tight', 'Allow narrow-looking trails', 'Off: skips tracks that look too tight in the photos.')}${o.vehicle === 'truck' ? tog('paved', 'Allow paved links', 'Connects dirt sections by road.') : ''}</div>
+    <h3>Start</h3>${seg('start', o.start, [['here', 'From here'], ['any', 'Anywhere'], ['map', 'Map center']])}<p class="soft">${{ here: 'Routes you from where you are now to a trail nearby, then back.', any: 'Any trail on the map.', map: 'Trails around the middle of the map.' }[o.start]}</p>
+    <div style="margin-top:16px">${tog('priv', 'Allow private land', 'Off: rides stay off trails that cross it.')}${tog('state', 'Allow state trust land', 'Legally needs a recreation permit.')}${o.vehicle === 'bike' ? '' : tog('tight', 'Allow narrow-looking trails', 'Off: skips tracks that look too tight in the photos.')}${o.vehicle === 'truck' ? tog('paved', 'Allow paved links', 'Only used when the dirt doesn’t connect.') : ''}</div>
     <div class="act"><button class="btn pri" data-a="roll">Find a ride</button></div>`, 'ride');
 }
 async function roll(from) {
   const o = S.opts, q = { ...o, from: null, radius: 0 };
   if (from) { q.from = from; q.radius = 1200; }
   else if (o.start === 'map') { q.from = map.getCenter().toArray(); q.radius = 9000; }
-  else if (o.start === 'gps') { if (!gps) { toast('Finding you…'); try { await locate(true); } catch (e) { return toast(e.message); } } q.from = gps.p; q.radius = 14000; }
+  else if (o.start === 'here') { if (!await findMe()) return; q.from = gps.p; q.radius = 14000; }
   const b = $('[data-a=roll]'); if (b) { b.disabled = true; b.textContent = 'Looking…'; } await new Promise(r => setTimeout(r, 30));
-  let r = generate(net, q); if (from && r.fail) { q.radius = 5000; r = generate(net, q); }
+  const wider = from ? [5000] : o.start === 'here' ? [24000, 36000] : null, r = pick(net, q, wider);
   if (r.fail) {
     if (b) { b.disabled = false; b.textContent = 'Find a ride'; }
-    return toast(r.fail === 'near' ? (o.start === 'gps' && !from ? 'No trails that fit within about 9 miles of you. Try Anywhere.' : 'Nothing that fits starts here. Try a shorter ride, or allow private or state land.') : 'Could not build a ride that long with those settings. Try less time or a harder level.');
+    return toast(r.fail === 'near' ? (o.start === 'here' && !from ? 'No trails that fit within about 20 miles of you. Try Anywhere.' : 'Nothing that fits starts here. Try a shorter ride, or allow private or state land.') : 'Could not build a ride that long with those settings. Try less time or a harder level.');
   }
-  ride = r.ride; ride.from = from || null; ride.asked = o.minutes; showRide();
+  ride = r.ride; ride.from = from || null; ride.asked = o.minutes; if (o.start === 'here' && !from) {
+    let best = null; const bad = w => w ? w.there.land.P + w.there.land.S + w.there.L * .1 : Infinity;   // prefer a ride you can reach without crossing land that is switched off
+    for (let k = 0; k < 4; k++) {
+      if (k) { const n = pick(net, q, wider); if (n.fail) continue; ride = n.ride; ride.from = null; ride.asked = o.minutes; } if (!await addWay(true)) { if (!streets) break; } if (!best || bad(ride.way) < bad(best.way)) best = ride; if (ride.way && ride.way.there.land.P + ride.way.there.land.S < 30) break; await new Promise(z => setTimeout(z, 0));
+    }
+    ride = best || ride; if (streets && !ride.way) toast('No street route from here to that trail. Use Directions instead.');
+  } showRide();
+}
+async function findMe() {
+  if (!gps) { toast('Finding you…'); try { await locate(true); } catch (e) { toast(e.message); return false; } $('#toast').hidden = true; }
+  if (gps.p[0] < BOX[0] || gps.p[0] > BOX[2] || gps.p[1] < BOX[1] || gps.p[1] > BOX[3]) { toast('You are outside the mapped area.'); return false; } return true;
+}
+// the way from where you are to the trail, and back. Never saved or shared, so your home stays off files you send.
+async function addWay(quiet) {
+  try { streets ||= new Streets(await (await fetch('data/streets.json')).json()); } catch { toast('The street map didn’t load. Try again with signal.'); return false; }
+  const w = streets.route(net, { ...S.opts, vehicle: ride.vehicle, diff: S.opts.diff }, gps.p, ride.P[0]); ride.way = w; if (!w && !quiet) toast('No street route from here to that trail. Use Directions instead.'); return !!w;
 }
 function clearRide() { ride = null; setSrc('ride', []); }
-function drawRide() { setSrc('ride', [line(ride.P), point(ride.P[0])]); }
+function drawRide() { const w = ride.way; setSrc('ride', [...(w ? [line(w.home.P, { leg: 1 }), line(w.there.P, { leg: 1 })] : []), line(ride.P, { leg: 0 }), point(ride.P[0])]); }
 const rideName = r => r.name || `${r.repeat > .3 ? 'Out and back' : 'Loop'} near ${near(r.P[Math.floor(r.P.length / 2)])}`;
 function showRide(keepView) {
   const r = ride, tot = r.byDiff.reduce((a, b) => a + b, 0) || 1, saved = S.rides.some(x => x.id === r.id && r.id);
@@ -179,19 +194,23 @@ function showRide(keepView) {
   if (r.state > 30) notes.push(`${mi(r.state)} is on state trust land (permit needed).`);
   if (r.paved > 150) notes.push(`${mi(r.paved)} is on pavement.`);
   if (r.repeat > .12) notes.push(`About ${Math.round(r.repeat * 100)}% is ground you cover twice.`);
+  const W = r.way, way = W ? `<p class="way"><i></i><span>From here to the trail is <b>${mi(W.there.L)}, about ${dur(Math.max(5, W.there.minutes))}</b>. Door to door, the whole trip is about ${dur(W.there.minutes + r.minutes + W.home.minutes)}.</span></p>` : '';
+  if (W && W.there.land.P > 30) notes.push(`The way there crosses ${mi(W.there.land.P)} of private land. There may be a gate.`);
+  if (W && W.there.land.S > 30) notes.push(`The way there crosses ${mi(W.there.land.S)} of state trust land (permit needed).`);
+  if (W && r.vehicle !== 'truck' && W.there.paved > 300) notes.push(`${mi(W.there.paved)} of the way there is on streets, where a machine without a plate usually isn’t legal. You may want to trailer it.`);
   open(`<h2>${esc(rideName(r))}</h2><p class="soft">${VEH[r.vehicle]}. Starts near ${esc(near(s))}${r.names.length ? '. Takes in ' + esc(r.names.slice(0, 3).join(', ')) : ''}.</p>
     <div class="nums"><div><b>${mi(r.length)}</b>total</div><div><b>${dur(r.minutes)}</b>estimated</div></div>
     <div class="mix">${[1, 2, 3, 4].filter(d => r.byDiff[d] / tot > .005).map(d => `<i class="d${d}" style="flex:${r.byDiff[d]}"></i>`).join('')}</div>
     <div class="key">${[1, 2, 3, 4].filter(d => r.byDiff[d] / tot > .005).map(d => `<span><i class="d${d}"></i>${DIFF[d]} ${Math.max(1, Math.round(r.byDiff[d] / tot * 100))}%</span>`).join('')}</div>
-    ${notes.length ? `<div class="note">${notes.join(' ')}</div>` : ''}
+    ${way}${notes.length ? `<div class="note">${notes.join(' ')}</div>` : ''}
     <div class="act"><button class="btn pri" data-a="go">Start this ride</button><button class="btn" data-a="again">Another one</button><button class="btn${saved ? ' on' : ''}" data-a="keep">${saved ? 'Saved' : 'Save'}</button></div>
-    <div class="act"><a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${s[1]},${s[0]}&dirflg=d">Directions to start</a><button class="btn" data-a="gpx">Export GPX</button></div>
+    <div class="act">${W ? '' : '<button class="btn" data-a="way">Start from here</button>'}<a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${s[1]},${s[0]}&dirflg=d">Directions to start</a><button class="btn" data-a="gpx">Export GPX</button></div>
     <p class="soft" style="margin-top:14px">Time and difficulty are estimates from map data. Nobody has checked this route on the ground, so expect washouts and locked gates.</p>`, 'result');
-  drawRide(); if (!keepView) requestAnimationFrame(() => { if (ride === r) fit(r.P); });
+  drawRide(); if (!keepView) requestAnimationFrame(() => { if (ride === r) fit(W ? r.P.concat(W.there.P) : r.P); });
 }
 function keep() {
   if (ride.id && S.rides.some(x => x.id === ride.id)) return toast('Already saved.');
-  ride.id = 'r' + Date.now().toString(36); const { path, from, score, ...r } = ride; r.name = rideName(ride); r.P = r.P.map(p => [+p[0].toFixed(5), +p[1].toFixed(5)]); S.rides.unshift(r); save(); showRide(true); toast('Ride saved.');
+  ride.id = 'r' + Date.now().toString(36); const { path, from, score, way, ...r } = ride; r.name = rideName(ride); r.P = r.P.map(p => [+p[0].toFixed(5), +p[1].toFixed(5)]); S.rides.unshift(r); save(); showRide(true); toast('Ride saved.');
 }
 async function gpx(name, P) {
   const f = new File([`<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Caliche" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(name)}</name><trkseg>${P.map(p => `<trkpt lat="${p[1].toFixed(5)}" lon="${p[0].toFixed(5)}"/>`).join('')}</trkseg></trk></gpx>`], name.replace(/[^\w]+/g, '-').toLowerCase() + '.gpx', { type: 'application/gpx+xml' }); share(f);
@@ -231,8 +250,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && (g
 
 /* ---------- following a ride ---------- */
 function startRide() {
-  const P = ride.P, cum = [0]; for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + dist(P[i - 1], P[i]));
-  going = { P, cum, at: 0, r: ride }; $('#sheet').hidden = true; mode = ''; document.body.classList.add('riding'); $('#nav').hidden = false; $('#find').hidden = true; awake(true); progress();
+  const W = ride.way, P = W ? [...W.there.P, ...ride.P, ...W.home.P] : ride.P, cum = [0]; for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + dist(P[i - 1], P[i]));
+  const a = W ? cum[W.there.P.length] : 0, b = W ? cum[W.there.P.length + ride.P.length - 1] : Infinity; going = { P, cum, at: 0, r: ride, a, b }; $('#sheet').hidden = true; mode = ''; document.body.classList.add('riding'); $('#nav').hidden = false; $('#find').hidden = true; awake(true); progress();
   if (!follow) gpsTap(); else if (gps) map.easeTo({ center: gps.p, zoom: 15 });
 }
 function stopRide() { ride = going.r; going = null; awake(false); document.body.classList.remove('riding'); $('#nav').hidden = true; $('#find').hidden = false; map.easeTo({ bearing: 0 }); showRide(); }
@@ -249,7 +268,7 @@ function progress() {
   if (gps) {
     // stay on the stretch we were on, so a route that doubles back does not jump ahead
     let c = closest(g.P, g.cum, gps.p, g.at - 300, g.at + 900); if (c.d > 80) { const all = closest(g.P, g.cum, gps.p, 0, tot); if (all.d < c.d - 40) c = all; }
-    if (c.d < 80) { g.at = c.at; g.on = true; big = mi(tot - c.at); txt = tot - c.at < 60 && c.at > tot / 2 ? 'You made it back.' : 'left. On the route.'; }
+    if (c.d < 80) { g.at = c.at; g.on = true; const s = c.at < g.a ? 0 : c.at > g.b ? 2 : 1, left = [g.a, Math.min(g.b, tot), tot][s] - c.at; big = mi(left); txt = tot - c.at < 60 && c.at > tot / 2 ? 'You made it back.' : s === 0 ? 'to the trail' : s === 2 ? 'to get back' : 'left. On the route.'; }
     else { off = !!g.on; big = c.d > 600 ? mi(c.d) : Math.round(c.d * 3.281 / 10) * 10 + ' ft'; txt = g.on ? 'off the route' : 'to the route'; }
   }
   N.classList.toggle('off', off); N.innerHTML = `<b>${big}</b><span>${txt}</span><button data-a="stop">End</button>`;
@@ -319,7 +338,8 @@ async function restore(f) {
 const ACT = {
   opt(b) { const o = b.dataset.o, v = b.dataset.v; S.opts[o] = o === 'diff' ? +v : v; save(); const t = $('#sheet').scrollTop; rideSheet(); $('#sheet').scrollTop = t; },
   roll() { roll(); }, again() { roll(ride.from); }, go: startRide, keep, stop: stopRide, gpx() { gpx(rideName(ride), ride.P); },
-  ridden() { const ids = wholeTrail(net, sel), on = ids.every(j => ridden(net.edges[j])); for (const j of ids) { const e = net.edges[j]; if (on) { delete S.ridden[e.key]; delete S.ridden[e.was]; } else S.ridden[e.key] = 1; } save(); showTrail(sel); },
+  ridden() { const ids = wholeTrail(net, sel), on = ids.every(j => ridden(net.edges[j])); for (const j of ids) { const e = net.edges[j]; if (on) { delete S.ridden[e.key]; for (const k of e.was || []) delete S.ridden[k]; } else S.ridden[e.key] = 1; } save(); showTrail(sel); },
+  async way(b) { b.disabled = true; b.textContent = 'Finding the way…'; if (await findMe()) await addWay(); showRide(!ride.way); },
   here() { const e = net.edges[sel]; setSrc('sel', []); roll(e.P[0]); }, edit: editTrail, editdone() { sel === null ? close() : showTrail(sel); },
   setk(b) { override({ k: b.dataset.v }); editTrail(); }, setd(b) { override({ d: +b.dataset.v }); editTrail(); },
   gone() { const e = net.edges[sel]; if (e.src === 'Y') { if (!confirm('Delete this trail?')) return; S.mine = S.mine.filter(t => t.id !== e.id); save(); rebuild(); } else override({ gone: 1 }); mode = ''; sel = null; setSrc('sel', []); $('#sheet').hidden = true; toast(e.src === 'Y' ? 'Trail deleted.' : 'Hidden. The ride picker won’t use it.'); },
