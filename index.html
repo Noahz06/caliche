@@ -14,19 +14,21 @@
 <link rel="icon" href="icons/icon-192.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="js/style.css">
 </head>
 <body>
 <div id="map"></div>
 <div id="top">
   <div id="find"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg><input id="q" type="search" placeholder="Find a trail or place" autocomplete="off" autocorrect="off" enterkeyhint="search" aria-label="Find a trail or place"></div>
   <div id="hits" hidden></div>
-  <div id="nav" hidden></div>
+  <div id="nav" hidden><svg id="n-arrow" viewBox="0 0 24 24"><path d="M12 21V4M5 11l7-7 7 7"/></svg><b id="n-big"></b><span><em id="n-txt"></em><small id="n-sub"></small></span><button data-a="stop">End</button></div>
 </div>
 <div id="side">
   <button id="b-north" class="rnd" aria-label="Point north" hidden><svg viewBox="0 0 24 24"><path d="M12 3l4.5 9h-9z" fill="#ff5a1f" stroke="none"/><path d="M12 21l4.5-9h-9z" fill="currentColor" stroke="none"/></svg></button>
   <button id="b-gps" class="rnd" aria-label="Show my location"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
   <button id="b-layers" class="rnd" aria-label="Map layers and key"><svg viewBox="0 0 24 24"><path d="M12 3 2.5 8.5 12 14l9.5-5.5z"/><path d="M3 13.5 12 19l9-5.5"/></svg></button>
+  <button id="b-out" class="rnd txt2" aria-label="Fastest way out to pavement">Way<br>out</button>
+  <button id="b-voice" class="rnd" aria-label="Turn voice off"><svg viewBox="0 0 24 24"><path d="M4 9.500v5h3.500L12 19V5L7.500 9.500z"/><path class="wave" d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/><path class="cut" d="M16 9.500l5 5M21 9.500l-5 5"/></svg></button>
 </div>
 <section id="sheet" hidden aria-live="polite"><button id="x" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button><div id="body"></div></section>
 <div id="dock">
@@ -36,6 +38,6 @@
 </div>
 <div id="toast" role="status" hidden></div>
 <input id="file" type="file" accept=".json,application/json" hidden>
-<script type="module" src="app.js"></script>
+<script type="module" src="js/app.js"></script>
 </body>
 </html>
