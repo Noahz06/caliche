@@ -30,13 +30,14 @@ const ridden = e => S.ridden[e.key] || e.was?.some(k => S.ridden[k]);
 const mi = m => { const v = miles(m); return (v < 10 ? v.toFixed(1) : Math.round(v)) + ' mi'; };
 const dur = m => { m = Math.round(m / 5) * 5; const h = Math.floor(m / 60), r = m % 60; return (h ? h + ' h' : '') + (h && r ? ' ' : '') + (r || !h ? r + ' min' : ''); };
 
-let streets = null, net, data, map, ride = null, picks = [], origin = null, lastFrom = null, rate = null, out = null, sel = null, gps = null, follow = false, going = null, draw = null, watch = null, wake = null, puck = null, mode = '';
+let streets = null, net, data, map, ride = null, picks = [], origin = null, lastFrom = null, lastPlace = '', rate = null, out = null, sel = null, gps = null, follow = false, going = null, draw = null, watch = null, wake = null, puck = null, mode = '';
 
 let tt; function toast(t) { const e = $('#toast'); e.textContent = t; e.hidden = false; clearTimeout(tt); tt = setTimeout(() => e.hidden = true, 3600); }
-function open(html, m) { mode = m; $('#sheet').classList.toggle('tall', m === 'ride'); $('#sheet').classList.toggle('res', m === 'result'); $('#body').innerHTML = html; $('#sheet').hidden = false; $('#sheet').scrollTop = 0; }
+function open(html, m) { if (m !== 'place') setSrc('spot', []); mode = m; $('#sheet').classList.toggle('tall', m === 'ride'); $('#sheet').classList.toggle('res', m === 'result'); $('#body').innerHTML = html; $('#sheet').hidden = false; $('#sheet').scrollTop = 0; }
 function close() {
   if (mode === 'draw' && draw) { if (draw.P.length > 1 && !confirm('Throw away this trail?')) return; stopDraw(); }
   if (mode === 'trail') { sel = null; setSrc('sel', []); }
+  if (mode === 'place') setSrc('spot', []);
   if ((mode === 'result' || mode === 'rate') && !going) clearRide();
   $('#sheet').hidden = true; mode = '';
 }
@@ -60,8 +61,8 @@ function style() {
       sharp: { type: 'raster', tiles: ['https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer/exportImage?bbox={bbox-epsg-3857}&bboxSR=3857&imageSR=3857&size=512,512&format=jpg&f=image'], tileSize: 512, minzoom: 15, maxzoom: 17 },
       land: { type: 'image', url: new URL('data/land.png', location.href).href, coordinates: [[BOX[0], BOX[3]], [BOX[2], BOX[3]], [BOX[2], BOX[1]], [BOX[0], BOX[1]]] },
       net: { type: 'geojson', data: fc([]), tolerance: .3, attribution: 'Trails © OpenStreetMap contributors, BLM, USGS, US Census' },
-      pts: { type: 'geojson', data: fc(data.pts.map(p => point([p[2], p[3]], { k: p[0], n: p[1] }))) },
-      sel: { type: 'geojson', data: fc([]) }, rode: { type: 'geojson', data: fc([]) }, ride: { type: 'geojson', data: fc([]) }, draw: { type: 'geojson', data: fc([]) }, acc: { type: 'geojson', data: fc([]) }
+      pts: { type: 'geojson', data: fc(data.pts.map((p, i) => point([p[2], p[3]], { k: p[0], n: p[1], i, o: p[4]?.t ? 0 : p[4]?.l === 'M' ? 2 : 1, x: 'MWJ'.includes(p[4]?.l || '-') }))) },
+      sel: { type: 'geojson', data: fc([]) }, rode: { type: 'geojson', data: fc([]) }, spot: { type: 'geojson', data: fc([]) }, ride: { type: 'geojson', data: fc([]) }, draw: { type: 'geojson', data: fc([]) }, acc: { type: 'geojson', data: fc([]) }
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#b8a78c' } },
@@ -86,10 +87,24 @@ function style() {
       { id: 'gate-t', type: 'symbol', source: 'pts', minzoom: 15, filter: ['==', ['get', 'k'], 'gate'], layout: { ...text, 'text-field': 'Gate', 'text-size': 12, 'text-offset': [0, 1.1] }, paint: halo },
       { id: 'names', type: 'symbol', source: 'net', minzoom: 12.5, filter: ['all', ['!=', ['get', 'n'], ''], ['!=', ['get', 'z'], 'R']], layout: { ...text, 'symbol-placement': 'line', 'symbol-spacing': 320, 'text-field': ['get', 'n'], 'text-size': 13.5 }, paint: halo },
       { id: 'fuel', type: 'symbol', source: 'pts', minzoom: 12, filter: ['==', ['get', 'k'], 'fuel'], layout: { ...text, 'text-field': ['concat', 'Gas: ', ['get', 'n']], 'text-size': 12 }, paint: { ...halo, 'text-color': '#ffe9a8' } },
-      { id: 'peaks', type: 'symbol', source: 'pts', minzoom: 10.3, filter: ['in', ['get', 'k'], ['literal', ['peak', 'loc', 'cave', 'spring']]], layout: { ...text, 'text-field': ['case', ['==', ['get', 'k'], 'peak'], ['concat', '▲ ', ['get', 'n']], ['==', ['get', 'n'], ''], 'Spring', ['get', 'n']], 'text-size': 13 }, paint: halo },
+      { id: 'peaks', type: 'symbol', source: 'pts', minzoom: 10.3, filter: ['in', ['get', 'k'], ['literal', ['loc', 'spring']]], layout: { ...text, 'text-field': ['case', ['==', ['get', 'n'], ''], 'Spring', ['get', 'n']], 'text-size': 13 }, paint: halo },
+      { id: 'spot', type: 'circle', source: 'spot', paint: { 'circle-radius': 19, 'circle-color': '#fff', 'circle-opacity': .3, 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } },
+      place('pits', 'mn', ['pit'], 13.5, 16, .36), place('digs', 'mn', ['dig', 'open'], 12.3, 13.8, .46), place('mines', 'mn', ['mine'], 11, 12.3, .62), place('pk', 'pk', ['peak'], 10.3, 10.3, .6), place('cv', 'cv', ['cave'], 9.8, 11, .66),
       { id: 'towns', type: 'symbol', source: 'pts', filter: ['in', ['get', 'k'], ['literal', ['town', 'stage', 'race']]], layout: { ...text, 'text-field': ['get', 'n'], 'text-size': 15, 'symbol-sort-key': ['match', ['get', 'k'], 'stage', 0, 1] }, paint: { ...halo, 'text-color': ['match', ['get', 'k'], 'stage', '#ffd02e', '#fff'] } }
     ]
   };
+}
+// peaks, caves and mines: an icon from zoom z, its name from zoom t. Faded on land that is closed to the public.
+const PLACES = { pk: ['Peaks', ['pk']], cv: ['Caves', ['cv']], mn: ['Old mines', ['mines', 'digs', 'pits']] };
+const place = (id, icon, kinds, z, t, size) => ({ id, type: 'symbol', source: 'pts', minzoom: z, filter: ['in', ['get', 'k'], ['literal', kinds]], layout: { visibility: S.hide[icon] ? 'none' : 'visible', 'icon-image': icon, 'icon-size': ['interpolate', ['linear'], ['zoom'], 10.5, size * .55, 14, size], 'icon-allow-overlap': id === 'pits' ? false : ['step', ['zoom'], false, 12.8, true], 'icon-padding': 0, 'symbol-sort-key': ['get', 'o'], 'text-font': ['Barlow'], 'text-field': ['step', ['zoom'], '', t, ['get', 'n']], 'text-size': 13, 'text-anchor': 'top', 'text-offset': [0, .85], 'text-optional': true }, paint: { 'text-color': '#fff', 'text-halo-color': '#1d1a16', 'text-halo-width': 1.6, 'icon-opacity': ['case', ['get', 'x'], .5, 1], 'text-opacity': ['case', ['get', 'x'], .65, 1] } });
+const showPlaces = () => { for (const k in PLACES) for (const l of PLACES[k][1]) map.setLayoutProperty(l, 'visibility', S.hide[k] ? 'none' : 'visible'); };
+function badge(k) {
+  const c = document.createElement('canvas'); c.width = c.height = 80; const x = c.getContext('2d'); x.lineCap = x.lineJoin = 'round';
+  if (k === 'pk') { x.beginPath(); x.moveTo(40, 12); x.lineTo(70, 64); x.lineTo(10, 64); x.closePath(); x.fillStyle = '#fff'; x.strokeStyle = '#1d1a16'; x.lineWidth = 7; x.stroke(); x.fill(); x.beginPath(); x.moveTo(40, 12); x.lineTo(70, 64); x.lineTo(43, 64); x.lineTo(35, 44); x.closePath(); x.fillStyle = '#b9b0a1'; x.fill(); return x.getImageData(0, 0, 80, 80); }
+  x.beginPath(); x.arc(40, 40, 33, 0, 7); x.fillStyle = k === 'cv' ? '#5b3f8c' : '#7a3b12'; x.fill(); x.strokeStyle = '#fff'; x.lineWidth = 6; x.stroke();
+  if (k === 'cv') { x.fillStyle = '#fff'; x.beginPath(); x.moveTo(18, 56); x.lineTo(24, 34); x.lineTo(38, 20); x.lineTo(54, 28); x.lineTo(62, 56); x.closePath(); x.fill(); x.fillStyle = '#1d1a16'; x.beginPath(); x.moveTo(31, 56); x.lineTo(31, 46); x.arc(40, 46, 9, Math.PI, 0); x.lineTo(49, 56); x.closePath(); x.fill(); }
+  else for (const m of [1, -1]) { x.save(); x.translate(40, 41); x.scale(m, 1); x.rotate(.785); x.lineWidth = 6; x.strokeStyle = '#fff'; x.beginPath(); x.moveTo(0, -17); x.lineTo(0, 22); x.stroke(); x.beginPath(); x.moveTo(-14, -11); x.quadraticCurveTo(0, -23, 14, -11); x.stroke(); x.restore(); }
+  return x.getImageData(0, 0, 80, 80);
 }
 function arrow() { const c = document.createElement('canvas'); c.width = c.height = 40; const x = c.getContext('2d'); x.strokeStyle = '#fff'; x.lineWidth = 7; x.lineCap = x.lineJoin = 'round'; x.beginPath(); x.moveTo(13, 8); x.lineTo(27, 20); x.lineTo(13, 32); x.stroke(); return x.getImageData(0, 0, 40, 40); }
 function paintNet() {
@@ -112,11 +127,30 @@ function search() {
   const q = $('#q').value.trim().toLowerCase(), H = $('#hits'); if (q.length < 2) { H.hidden = true; return; }
   const got = new Map(), rank = n => { const s = n.toLowerCase(); return s === q ? 0 : s.startsWith(q) ? 1 : s.includes(' ' + q) ? 2 : 3; };
   for (const e of net.edges) if (e.n && e.k !== 'R' && !e.gone && e.n.toLowerCase().includes(q)) { const g = got.get('t' + e.n); if (g) g.L += e.L; else got.set('t' + e.n, { n: e.n, L: e.L, i: e.i }); }
-  for (const p of data.pts) if (p[1] && p[0] !== 'gate' && p[1].toLowerCase().includes(q)) got.set('p' + p[1] + p[2], { n: p[1], p: [p[2], p[3]], k: { peak: 'Peak', fuel: 'Gas', town: 'Town', stage: 'Riding area', race: 'Track', spring: 'Spring', cave: 'Cave', loc: 'Place' }[p[0]] });
+  for (const p of data.pts) if (p[1] && !['gate', 'open', 'pit'].includes(p[0]) && p[1].toLowerCase().includes(q)) got.set('p' + p[1] + p[2], { n: p[1], p: [p[2], p[3]], k: { peak: 'Peak', fuel: 'Gas', town: 'Town', stage: 'Riding area', race: 'Track', spring: 'Spring', cave: 'Cave', loc: 'Place', mine: 'Old mine', dig: 'Prospect' }[p[0]], i: 'peak cave mine dig'.includes(p[0]) ? data.pts.indexOf(p) : -1 });
   const L = [...got.values()].sort((a, b) => rank(a.n) - rank(b.n) || (b.L || 0) - (a.L || 0)).slice(0, 9);
   H.innerHTML = L.length ? L.map((x, i) => `<button data-h="${i}">${esc(x.n)}<small>${x.p ? x.k : mi(x.L)}</small></button>`).join('') : '<p>Nothing by that name. Most trails out here have no name, so try a nearby peak or town.</p>';
   H.hidden = false;
-  H.onclick = ev => { const b = ev.target.closest('[data-h]'); if (!b) return; const x = L[b.dataset.h]; H.hidden = true; $('#q').blur(); if (x.p) { follow = false; gpsBtn(); map.flyTo({ center: x.p, zoom: 13.5, duration: 900 }); } else showTrail(x.i, true); };
+  H.onclick = ev => { const b = ev.target.closest('[data-h]'); if (!b) return; const x = L[b.dataset.h]; H.hidden = true; $('#q').blur(); if (x.p) { follow = false; gpsBtn(); if (x.i >= 0) return showPlace(x.i, true); map.flyTo({ center: x.p, zoom: 13.5, duration: 900 }); } else showTrail(x.i, true); };
+}
+
+/* ---------- place sheet ---------- */
+const list = L => L.length > 1 ? L.slice(0, -1).join(', ') + ' and ' + L[L.length - 1] : L[0] || '';
+function showPlace(i, zoom) {
+  if (mode === 'result') clearRide(); if (sel !== null) { sel = null; setSrc('sel', []); }
+  const [k, n, lon, lat, f = {}] = data.pts[i], p = [lon, lat], shut = 'MWJ'.includes(f.l || '-'), dug = 'mine dig open pit'.includes(k), say = [];
+  // the closest trail you could ride to it
+  let b = null; if (!shut) for (const e of net.edges) { if (e.gone || e.c || !'TGN'.includes(e.k)) continue; const q = e.P[0], pad = e.L / 94100 + (b ? b.d / 94100 : .2); if (Math.abs(q[0] - lon) > pad || Math.abs(q[1] - lat) > pad) continue; const d = closest(e.P, lengths(e.P), p, 0, Infinity).d; if (!b || d < b.d) b = { d, e }; }
+  if (f.e) say.push(`About ${f.e.toLocaleString()} ft high, ${(Math.round((f.e - 3900) / 100) * 100).toLocaleString()} ft above town.`);
+  if (f.m) say.push(`${k === 'mine' ? 'They dug' : 'They were looking for'} ${list(f.m.split(', '))}.`); if (f.n2) say.push(`The old topo map calls it the ${f.n2}.`);
+  if (f.w) say.push(`The ${f.y} USGS map shows ${list(f.w.split(', '))} here.`);
+  if (b) say.push(b.d < 60 ? `You can ride right to it${b.e.k === 'N' ? ' on a dirt bike' : ''}.` : `${b.e.k === 'N' ? 'On a dirt bike you' : 'You'} can ride to about ${feet(b.d)} away, in a straight line.`);
+  const warn = [shut ? CLOSED[f.l] : f.l === 'X' ? 'Inside a wilderness area. You can walk in, but no motors.' : f.l === 'P' ? 'On private land.' : f.l === 'S' ? 'On state trust land, which needs a recreation permit.' : '', dug ? (k === 'pit' ? 'Watch for open holes.' : 'Stay out of the tunnels and shafts. They cave in, and the air can be bad.') : k === 'cave' ? 'Leave everything where it is. Old sites and bones are protected by law.' : ''].filter(Boolean).join(' ');
+  open(`<h2>${esc(n)}</h2><p class="soft">${{ peak: 'Peak', cave: 'Cave', mine: 'Old mine', dig: 'Prospect, dug to look for ore', open: 'From an old topo map', pit: 'From an old topo map' }[k]}</p>
+    ${f.t ? `<p>${esc(f.t)} <a class="lnk" target="_blank" rel="noopener" href="${esc(f.u)}">${esc(f.s)}</a></p>` : ''}${say.length ? `<p>${say.join(' ')}</p>` : ''}${warn ? `<div class="note${shut ? ' red' : ''}">${warn}</div>` : ''}
+    <div class="act">${!shut && b && b.d < 5000 ? `<button class="btn" data-a="nearplace" data-v="${i}">Find a ride near here</button>` : ''}${shut ? '' : `<a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${lat},${lon}&dirflg=d">Directions</a>`}<a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps?t=k&z=17&q=${lat},${lon}">Google satellite</a></div>
+    ${f.a ? '<p class="soft" style="margin-top:14px">From USGS mine records. The spot can be off by a few hundred yards.</p>' : ''}`, 'place');
+  setSrc('spot', [point(p)]); if (zoom) fit([[lon - .006, lat - .006], [lon + .006, lat + .006]], 14.5);
 }
 
 /* ---------- trail sheet ---------- */
@@ -164,9 +198,9 @@ function rideSheet() {
 }
 const rideOpts = () => ({ ...S.opts, taste: S.taste, like: S.like, rode: Uint8Array.from(net.edges, e => ridden(e) ? 1 : 0) });
 const loadStreets = async () => { try { streets ||= new Streets(await (await fetch('data/streets.json')).json()); return true; } catch { toast('The street map didn’t load. Try again with signal.'); return false; } };
-async function roll(from, again) {
+async function roll(from, again, place) {
   const o = S.opts, q = rideOpts(), b = $('[data-a=roll]') || $('[data-a=again]'), was = b?.textContent; let plans = [{}], home = null; q.avoid = again ? picks : [];
-  if (from) plans = [{ from, radius: 1200 }, { from, radius: 5000 }];
+  if (place) q.goal = from; if (from) plans = place ? [{ from, radius: 5000 }, { from, radius: 12000 }] : [{ from, radius: 1200 }, { from, radius: 5000 }];
   else if (o.far !== 'any') {
     if (o.center) home = map.getCenter().toArray(); else { if (!await findMe()) return; home = gps.p; }
   }
@@ -174,11 +208,11 @@ async function roll(from, again) {
   const stop = t => { if (b) { b.disabled = false; b.textContent = was; } if (t) toast(t); };
   if (home) { if (!await loadStreets()) return stop(); q.drive = streets.reach(net, q, home); if (!q.drive) return stop('No road on the map near there. Try Anywhere.'); plans = FAR[o.far][2].map(band => ({ band })); }
   const r = choices(net, q, plans);
-  if (r.fail) return stop(r.fail === 'near' ? (from ? 'Nothing that fits starts here. Try a shorter ride, or allow private or state land.' : 'No trails that fit are that far from you. Try another distance.') : 'Couldn’t build a ride like that. Try less time, another distance or a harder level.');
+  if (r.fail) return stop(r.fail === 'near' ? (place ? `No ride that fits goes near ${place}. Try more time, or allow private or state land.` : from ? 'Nothing that fits starts here. Try a shorter ride, or allow private or state land.' : 'No trails that fit are that far from you. Try another distance.') : 'Couldn’t build a ride like that. Try less time, another distance or a harder level.');
   const [lo, hi] = home ? FAR[o.far][2][0] : [], nid = x => net.ids.get(x.P[0].map(c => c.toFixed(5)).join(',')), missed = home && r.rides.some(x => q.drive.min[nid(x)] < lo || q.drive.min[nid(x)] > hi);
   const state = missed && !q.state && !!choices(net, { ...q, state: true, avoid: [] }, [{ band: [lo, hi] }], 1).rides;   // would state land have helped?
-  picks = r.rides; origin = home; lastFrom = from || null; const seen = {};
-  for (const x of picks) { x.asked = o.minutes; x.mood = o.mood; x.state1 = state; if (home) x.drive = q.drive.min[nid(x)]; const n = rideName(x); (seen[n] ||= []).push(x); }
+  picks = r.rides; origin = home; lastFrom = from || null; lastPlace = place || ''; const seen = {};
+  for (const x of picks) { x.asked = o.minutes; x.mood = o.mood; if (place) x.by = [place, closest(x.P, lengths(x.P), from, 0, Infinity).d]; x.state1 = state; if (home) x.drive = q.drive.min[nid(x)]; const n = rideName(x); (seen[n] ||= []).push(x); }
   for (const L of Object.values(seen)) if (L.length > 1) L.forEach((x, i) => x.title = rideName(x) + (x.names[0] && L.every(y => y === x || y.names[0] !== x.names[0]) ? ' by ' + x.names[0] : ' ' + (i + 1)));
   ride = picks[0]; way(ride); showRide();
 }
@@ -211,6 +245,7 @@ function detail(keepView) {
   const band = !lastFrom && r.drive !== undefined && FAR[S.opts.far][2]?.[0]; if (band && (r.drive < band[0] || r.drive > band[1])) notes.push(r.state1 ? 'The closer rides are on state trust land, which is off and needs a recreation permit. <button class="lnk" data-a="stateon">Allow it and look again</button><br>' : 'Not much fits at the distance you picked, so this one is outside it.');
   if (r.asked && r.minutes < r.asked * .8) notes.push(`Shorter than you asked. This is about as much as connects with these settings${r.vehicle === 'truck' ? '' : ' without riding on pavement'}.`);
   const sun = sunset(), now = Date.now(); if (now < sun && now + trip * 6e4 > sun) notes.push(`Start now and you’d finish after sunset, which is at ${clock(sun)}.`); else if (now > sun) notes.push('The sun is already down.');
+  if (r.by) notes.push(r.by[1] < 60 ? `Goes right by ${esc(r.by[0])}.` : `Gets within ${feet(r.by[1])} of ${esc(r.by[0])}.`);
   if (r.private > 30) notes.push(`${mi(r.private)} crosses private land.`);
   if (r.state > 30) notes.push(`${mi(r.state)} is on state trust land (permit needed).`);
   if (r.paved > 150) notes.push(`${mi(r.paved)} is on pavement.`);
@@ -423,8 +458,10 @@ function layerSheet() {
     <p class="soft">Sharper loads extra-detailed photos when you zoom in. It’s slow, sometimes 15 seconds.</p>
     <label class="row" style="margin-top:8px"><span>Color in land ownership<small>Pink private, blue state trust, red restricted, green wilderness.</small></span><input type="checkbox" data-t="land" ${S.land ? 'checked' : ''}></label>
     <h3>Trails shown</h3>${CLASSES.filter(c => sum[c[0]]).map(([k, t, s]) => `<label class="row"><span class="sw"><i style="border-top-color:${COL[k]};border-top-style:${dash[k] || 'solid'}"></i></span><span>${t}, ${mi(sum[k])}<small>${s}</small></span><input type="checkbox" data-c="${k}" ${S.hide[k] ? '' : 'checked'}></label>`).join('')}
+    <h3>Places shown</h3>${Object.entries({ pk: 'Tap one for its height.', cv: 'Only well-known ones with public records.', mn: 'Mines, prospects, tunnels and shafts. More show up as you zoom in.' }).map(([k, s]) => `<label class="row"><span class="pic" data-p="${k}"></span><span>${PLACES[k][0]}<small>${s}</small></span><input type="checkbox" data-l="${k}" ${S.hide[k] ? '' : 'checked'}></label>`).join('')}<p class="soft">Faded ones are on closed land, such as the missile range.</p>
     <h3>No signal out there?</h3><p class="soft">Trails always work offline. Save the photos for the area on screen before you leave.</p><div class="act" style="margin-top:8px"><button class="btn" data-a="offline">Save this view offline</button></div>
-    <h3>About the data</h3><p class="soft">Trails come from OpenStreetMap, BLM, USGS and the US Census. Vehicle type and difficulty are mostly guesses from the map tags and the slope. The fun score ranks each trail’s curves, hills and mountain views against the rest of the dirt here, then takes points off for pavement, plain graded road and backtracking. Width is measured from aerial photos on about a third of the trails, and can be wrong by a few feet. Dashed trails were traced from those photos and nobody has checked them on the ground. Land boundaries are BLM’s and can be off by a few hundred feet. BLM land inside the monument may allow only marked routes, so signs beat this map.</p>`, 'layers');
+    <h3>About the data</h3><p class="soft">Trails come from OpenStreetMap, BLM, USGS and the US Census. Vehicle type and difficulty are mostly guesses from the map tags and the slope. The fun score ranks each trail’s curves, hills and mountain views against the rest of the dirt here, then takes points off for pavement, plain graded road and backtracking. Width is measured from aerial photos on about a third of the trails, and can be wrong by a few feet. Dashed trails were traced from those photos and nobody has checked them on the ground. Land boundaries are BLM’s and can be off by a few hundred feet. BLM land inside the monument may allow only marked routes, so signs beat this map. Mines come from USGS records and old USGS topo maps.</p>`, 'layers');
+  for (const el of document.querySelectorAll('.pic')) { const c = document.createElement('canvas'); c.width = c.height = 80; c.getContext('2d').putImageData(badge(el.dataset.p), 0, 0); el.append(c); }
 }
 async function offline() {
   const b = map.getBounds(), src = S.base === 'topo' ? 'USGSTopo' : 'USGSImageryOnly', T = [], n = z => 2 ** z, X = (l, z) => Math.floor((l + 180) / 360 * n(z)), Y = (l, z) => Math.floor((1 - Math.asinh(Math.tan(l * Math.PI / 180)) / Math.PI) / 2 * n(z));
@@ -447,14 +484,15 @@ const redo = f => { const t = $('#sheet').scrollTop; f(); $('#sheet').scrollTop 
 const ACT = {
   opt(b) { const o = b.dataset.o, v = b.dataset.v; S.opts[o] = o === 'diff' ? +v : v; save(); redo(rideSheet); },
   mood(b) { const k = b.dataset.v; Object.assign(S.opts, { mood: k, minutes: MOODS[k].minutes, diff: MOODS[k].diff }); save(); redo(rideSheet); },
-  roll() { roll(); }, again() { roll(lastFrom, true); }, go: startRide, keep, stop: stopRide, takeout(b) { takeOut(b.dataset.v); },
+  roll() { roll(); }, again() { roll(lastFrom, true, lastPlace); }, go: startRide, keep, stop: stopRide, takeout(b) { takeOut(b.dataset.v); },
   dot(b) { const C = $('.cards'); C.scrollTo({ left: C.children[b.dataset.v].offsetLeft - C.children[0].offsetLeft, behavior: 'smooth' }); },
   rateit() { rate = null; fresh = 0; rateSheet(0); }, thumb(b) { rate.up = +b.dataset.v; redo(rateSheet); }, wish(b) { const k = b.dataset.v; rate.wish[k] = !rate.wish[k]; if (rate.wish[k] && k === 'hard') rate.wish.soft = false; if (rate.wish[k] && k === 'soft') rate.wish.hard = false; redo(rateSheet); }, rated: saveRating, norate() { rate = null; showRide(); },
   rodeall() { const K = new Set(ride.keys); for (const e of net.edges) if (K.has(e.key) && e.k !== 'R') S.ridden[e.key] = 1; save(); paintRode(); toast('Marked as ridden.'); redo(rateSheet); },
-  stateon() { S.opts.state = true; save(); roll(lastFrom); },
+  stateon() { S.opts.state = true; save(); roll(lastFrom, false, lastPlace); },
   forget() { if (!confirm('Forget what your ratings taught the ride picker?')) return; S.taste = { ...DEF.taste }; S.like = {}; save(); savedSheet(); }, gpx() { gpx(rideName(ride), ride.P); },
   ridden() { const ids = wholeTrail(net, sel), on = ids.every(j => ridden(net.edges[j])); for (const j of ids) { const e = net.edges[j]; if (on) { delete S.ridden[e.key]; for (const k of e.was || []) delete S.ridden[k]; } else S.ridden[e.key] = 1; } save(); paintRode(); showTrail(sel); },
   async way(b) { b.disabled = true; b.textContent = 'Finding the way…'; if (await findMe() && await loadStreets()) { origin = gps.p; S.opts.center = false; const r = ride; if (!way(r)) toast('No street route from here to that trail. Use Directions instead.'); } showRide(!ride.way); },
+  nearplace(b) { const p = data.pts[b.dataset.v]; b.disabled = true; b.textContent = 'Looking…'; setTimeout(async () => { await roll([p[2], p[3]], false, p[1]); if (mode === 'place') { b.disabled = false; b.textContent = 'Find a ride near here'; } }, 30); },
   here() { const e = net.edges[sel]; setSrc('sel', []); roll(e.P[0]); }, edit: editTrail, editdone() { sel === null ? close() : showTrail(sel); },
   setk(b) { override({ k: b.dataset.v }); editTrail(); }, setd(b) { override({ d: +b.dataset.v }); editTrail(); },
   gone() { const e = net.edges[sel]; if (e.src === 'Y') { if (!confirm('Delete this trail?')) return; S.mine = S.mine.filter(t => t.id !== e.id); save(); rebuild(); } else override({ gone: 1 }); mode = ''; sel = null; setSrc('sel', []); $('#sheet').hidden = true; toast(e.src === 'Y' ? 'Trail deleted.' : 'Hidden. The ride picker won’t use it.'); },
@@ -468,6 +506,7 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-a]')
 $('#sheet').addEventListener('input', e => { if (e.target.id === 'dr') { S.opts.minutes = +e.target.value; $('#dv').textContent = dur(S.opts.minutes); save(); } });
 $('#sheet').addEventListener('change', e => {
   const t = e.target; if (t.dataset.c) { t.checked ? delete S.hide[t.dataset.c] : S.hide[t.dataset.c] = 1; save(); paintNet(); }
+  else if (t.dataset.l) { t.checked ? delete S.hide[t.dataset.l] : S.hide[t.dataset.l] = 1; save(); showPlaces(); }
   else if (t.dataset.t === 'land') { S.land = t.checked; save(); map.setLayoutProperty('land', 'visibility', S.land ? 'visible' : 'none'); }
   else if (t.dataset.t) { S.opts[t.dataset.t] = t.checked; save(); if (t.dataset.t === 'center') redo(rideSheet); }
 });
@@ -484,14 +523,17 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && mode) clos
   await Promise.race([document.fonts.load('600 16px Barlow'), new Promise(r => setTimeout(r, 1500))]);
   map = new ML.Map({ container: 'map', style: style(), center: [-106.82, 32.32], zoom: innerWidth < 760 ? 9.6 : 10.3, minZoom: 8, maxZoom: 19, maxBounds: [[-108.2, 31.2], [-105.4, 33.5]], attributionControl: false, fadeDuration: 120 });
   map.addControl(new ML.AttributionControl({ compact: true }), 'bottom-right'); map.addControl(new ML.ScaleControl({ unit: 'imperial', maxWidth: 110 }), 'bottom-left');
-  map.once('style.load', () => { map.addImage('arrow', arrow()); paintNet(); document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'); });
+  map.once('style.load', () => { map.addImage('arrow', arrow()); for (const k in PLACES) map.addImage(k, badge(k)); paintNet(); document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'); });
   map.on('dragstart', () => { if (follow) { follow = false; gpsBtn(); } $('#hits').hidden = true; });
   map.on('rotate', () => { const b = map.getBearing(), n = $('#b-north'); n.hidden = Math.abs(b) < 1; n.firstElementChild.style.transform = `rotate(${-b}deg)`; });
   map.on('click', e => {
     $('#hits').hidden = true; $('#q').blur();
     if (draw) { if (!draw.rec && !$('#dn')) { draw.P.push(e.lngLat.toArray()); paintDraw(); } return; }
     if (going || mode === 'ride') return;
-    const q = [e.point.x, e.point.y], f = map.queryRenderedFeatures([[q[0] - 16, q[1] - 16], [q[0] + 16, q[1] + 16]], { layers: ['net', 'foot', 'found', 'closed'] });
+    const q = [e.point.x, e.point.y]; let hit = null;   // a place wins if you tapped right on its icon
+    for (const x of map.queryRenderedFeatures([[q[0] - 14, q[1] - 14], [q[0] + 14, q[1] + 14]], { layers: Object.values(PLACES).flatMap(v => v[1]) })) { const c = map.project(x.geometry.coordinates), d = Math.hypot(c.x - q[0], c.y - q[1]); if (d < 24 && (!hit || d < hit.d)) hit = { d, i: x.properties.i }; }
+    if (hit) { showPlace(hit.i); const top = innerWidth >= 760 ? innerHeight : innerHeight - $('#sheet').offsetHeight; if (q[1] > top - 40) map.panBy([0, q[1] - Math.max(130, top * .55)], { duration: 350 }); return; }
+    const f = map.queryRenderedFeatures([[q[0] - 16, q[1] - 16], [q[0] + 16, q[1] + 16]], { layers: ['net', 'foot', 'found', 'closed'] });
     const p = e.lngLat.toArray(); let b = null; for (const i of new Set(f.map(x => x.properties.i))) { const E = net.edges[i], c = [0]; for (let k = 1; k < E.P.length; k++) c.push(0); const d = closest(E.P, c, p, -1, 1).d; if (!b || d < b.d) b = { d, i }; }
     if (b) {
       showTrail(b.i); const top = innerWidth >= 760 ? innerHeight : innerHeight - $('#sheet').offsetHeight;

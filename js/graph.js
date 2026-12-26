@@ -128,7 +128,8 @@ function fit(e, o) {
 }
 
 // o: {vehicle, minutes, diff 1-4, priv, state, paved, mood, taste, like, rode: Uint8Array by edge, fresh, rng, and one of
-//     from:[lon,lat] + radius (m), or drive: {min, land} by node + band:[lo, hi] minutes, or neither for anywhere}
+//     from:[lon,lat] + radius (m), or drive: {min, land} by node + band:[lo, hi] minutes, or neither for anywhere.
+//     goal:[lon,lat] with from: the ride has to go by the closest spot to it you can ride}
 export function generate(net, o) {
   const rnd = o.rng || Math.random, E = net.edges, ok = new Uint8Array(E.length), T = new Float64Array(E.length), F = new Float64Array(E.length), W = new Float64Array(E.length), old = o.fresh ? (o.mood === 'explore' ? 4 : 2.2) : 1;
   for (let i = 0; i < E.length; i++) { const e = E[i]; if (!(ok[i] = usable(e, o) ? 1 : 0)) continue; T[i] = minutes(e, o.vehicle); F[i] = fit(e, o); W[i] = T[i] * (e.k === 'R' ? 6 : Math.exp(1.8 * (.5 - F[i])) * (o.rode?.[i] ? old : 1)); }
@@ -139,7 +140,11 @@ export function generate(net, o) {
     while (st.length) { const u = st.pop(); for (const i of net.adj[u]) if (ok[i]) { const e = E[i], v = e.a === u ? e.b : e.a; if (e.k !== 'R') t += T[i] / 2; if (comp[v] < 0) { comp[v] = id; st.push(v); } } }
     size.push(t);
   }
-  const want = o.minutes, starts = [];
+  const want = o.minutes, starts = [], goal = new Set();
+  if (o.goal) {
+    let near = Infinity; const D = net.pos.map((p, v) => size[comp[v]] >= want * .45 && net.adj[v].some(i => ok[i] && E[i].k !== 'R') ? dist(p, o.goal) : Infinity); for (const d of D) if (d < near) near = d;
+    if (near < 6000) D.forEach((d, v) => { if (d <= near + 350) goal.add(v); }); if (!goal.size) return { fail: 'near' };
+  }
   for (const e of E) {
     if (!ok[e.i] || e.k === 'R') continue;
     for (const u of [e.a, e.b]) {
@@ -164,6 +169,7 @@ export function generate(net, o) {
     const legs = rnd() < .5 ? 3 : 2, r1 = sssp(net, ok, T, s, want * .6, cost, -1), cand = [];
     const lo = want * (legs === 3 ? .2 : .32), hi = want * (legs === 3 ? .42 : .56);
     for (let v = 0; v < N; v++) if (r1.by[v] >= 0 && r1.M[v] >= lo && r1.M[v] <= hi) cand.push(v);
+    if (goal.size && !goal.has(s)) { cand.length = 0; for (const v of goal) if (r1.by[v] >= 0 && r1.M[v] <= want * .5) cand.push(v); }
     if (!cand.length) continue;
     let path = trace(net, r1, s, cand[Math.floor(rnd() * cand.length)]); if (!path) continue;
     const used = new Set(), mark = p => { for (const [i] of p) if (!used.has(i)) { used.add(i); cost[i] *= 7; } };
