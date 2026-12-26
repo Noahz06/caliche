@@ -9,7 +9,18 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Caliche">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<script>
+// iPhones lay a home screen app out one status bar too short. Icons added with the old see-through status bar (webkit.org/b/313800) get a dead strip at the bottom.
+// Icons added since then open ?app=2 (see the manifest): their page starts below the status bar and reaches the bottom, so it needs no room at the top.
+(function () {
+  if (navigator.standalone !== true) return; var r = document.documentElement, fresh = /[?&]app=2/.test(location.search);
+  function fit() {
+    if (/INPUT|TEXTAREA/.test((document.activeElement || {}).tagName)) return; var tall = innerHeight > innerWidth, g = (tall ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height)) - innerHeight, off = g > 15 && g < 100;
+    r.classList.toggle('below', off && fresh); r.classList.toggle('short', off && !fresh); r.style.setProperty('--gap', off && !fresh ? g + 'px' : '0px');
+  }
+  fit(); addEventListener('resize', fit); addEventListener('load', fit);
+})();
+</script>
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="manifest" href="manifest.webmanifest">
