@@ -7,6 +7,8 @@ const DEF = { opts: { vehicle: 'truck', minutes: 120, diff: 2, mood: 'explore', 
 let S; try { S = { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; S.opts = { ...DEF.opts, ...S.opts }; S.taste = { ...DEF.taste, ...S.taste }; delete S.opts.start; S.opts.center = false; } catch { S = structuredClone(DEF); }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { toast('Your phone would not save that. Storage may be full.'); } };
 
+// Before version 10 a tap could mark trails as ridden. Those marks are cleared once, and only GPS adds new ones.
+if (S.rv !== 1) { S.ridden = {}; S.rv = 1; save(); }
 S.pace = setPace(S.pace);
 
 const DIFF = ['', 'Easy', 'Medium', 'Hard', 'Extreme'], VEH = { truck: 'Bronco', sxs: 'Side-by-side', bike: 'Dirt bike' };
@@ -119,7 +121,7 @@ function paintNet() {
   const R = ranks(net); setSrc('net', net.edges.filter(e => !e.gone && e.k !== 'R' && shown(e)).map(e => line(e.P, { i: e.i, z: cls(e), k: tight(e) ? 'N' : e.k, l: e.c ? '' : e.pv, n: e.n, r: ridden(e) ? 0 : R[e.i] }))); paintRode(); setSrc('blocks', S.blocks.map((b, i) => point(b.p, { i })));
 }
 const paintRode = () => setSrc('rode', net.edges.filter(e => !e.gone && ridden(e)).map(e => line(e.P)));
-function rebuild() { net.rebuild(S.mine, S.over, S.blocks); cells = null; cover.clear(); lastHit = null; paintNet(); }
+function rebuild() { net.rebuild(S.mine, S.over, S.blocks); cells = null; cover.clear(); pend.clear(); from = null; moved = 0; lastHit = null; paintNet(); }
 const LV = { sat: b => b !== 'topo', topo: b => b === 'topo', sharp: b => b === 'sharp' };
 function setBase(b) { S.base = b; save(); for (const k in LV) map.setLayoutProperty(k, 'visibility', LV[k](b) ? 'visible' : 'none'); }
 const pad = () => { const wide = innerWidth >= 760, sh = $('#sheet').hidden ? 0 : $('#sheet').offsetHeight; return wide ? { left: 440, right: 80, top: 70, bottom: 50 } : { left: 34, right: 64, top: 90, bottom: Math.min(sh + 24, innerHeight * .68) }; };
@@ -174,7 +176,7 @@ function showTrail(i, zoom) {
   open(`<h2>${esc(e.n || (e.src === 'S' ? 'Unmapped track' : e.k === 'F' ? 'Unnamed foot trail' : 'Unnamed trail'))}</h2>
     <p class="soft">Near ${esc(near(mid))}. ${esc(who)}${who && e.guess ? ' (my guess)' : ''}${who ? '.' : ''}${wide ? ' It ' + WIDE[wide] + '.' : ''}</p>
     <div class="nums"><div><b>${mi(L)}</b>long</div>${e.k === 'F' || e.c ? '' : `<div><b>${DIFF[e.d]}</b>${S.over[e.key]?.d ? 'you rated it' : 'estimated'}</div>`}</div>${note}${B.map(b => `<div class="note red">You marked ${WHY[b.why][1]} here on ${day(b.t)}. <button class="lnk" data-a="unblock" data-id="${b.id}">It’s open now</button></div>`).join('')}
-    ${e.c ? '' : `<div class="act">${e.k === 'F' ? '' : `<button class="btn${rid ? ' on' : ''}" data-a="ridden">${rid ? 'Ridden' : 'Mark as ridden'}</button><button class="btn" data-a="here">Find a ride here</button>`}<button class="btn" data-a="edit">Fix this trail</button></div>`}
+    ${e.c ? '' : `<div class="act">${e.k === 'F' ? '' : `<button class="btn" data-a="here">Find a ride here</button>${rid ? '<button class="btn" data-a="ridden">I haven’t ridden this</button>' : ''}`}<button class="btn" data-a="edit">Fix this trail</button></div>`}
     <div class="act"><a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${mid[1]},${mid[0]}&dirflg=d">Directions</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps?t=k&z=17&q=${mid[1]},${mid[0]}">Google satellite</a></div>
     <p class="soft" style="margin-top:14px">Source: ${SRC[e.src]}.</p>`, 'trail');
   if (zoom) fit(ids.flatMap(j => E[j].P));
@@ -213,7 +215,7 @@ function editTrail() {
   open(`<h2>Fix this trail</h2><p class="soft">Changes are saved on this phone and used when picking rides.</p>
     <h3>What fits on it?</h3>${seg('setk', e.k, [['T', 'Bronco'], ['N', 'Dirt bike'], ['F', 'Foot only']])}
     <h3>How hard is it?</h3>${seg('setd', e.d, [1, 2, 3, 4].map(d => [d, DIFF[d]]))}
-    <div class="act"><button class="btn pri" data-a="editdone">Done</button><button class="btn bad" data-a="gone">${mine ? 'Delete my trail' : 'It isn’t really there'}</button></div>`, 'trail');
+    <div class="act"><button class="btn pri" data-a="editdone">Done</button>${net.edges[sel].k === 'F' || net.edges[sel].c || wholeTrail(net, sel).every(j => ridden(net.edges[j])) ? '' : '<button class="btn" data-a="ridden">I’ve ridden this before</button>'}<button class="btn bad" data-a="gone">${mine ? 'Delete my trail' : 'It isn’t really there'}</button></div>`, 'trail');
 }
 function override(p) { const e = net.edges[sel]; for (const j of wholeTrail(net, sel)) { const f = net.edges[j]; if (f.src === 'Y') { const t = S.mine.find(t => t.id === f.id); if (p.k) t.kind = p.k; if (p.d) t.d = p.d; } else S.over[f.key] = { ...S.over[f.key], ...p }; } save(); const at = e.P[0]; const key = e.key; rebuild(); const n = net.edges.find(f => f.key === key && f.P[0][0] === at[0]) || net.edges.find(f => f.key === key); sel = n ? n.i : null; }
 
@@ -301,7 +303,7 @@ function detail(keepView) {
   if (W && W.there.land.S > 30) notes.push(`The way there crosses ${mi(W.there.land.S)} of state trust land (permit needed).`);
   if (W && r.vehicle === 'bike' && r.less != null) notes.push(`Crossing state trust land would cut the pavement on the way to ${r.less < 160 ? 'almost nothing' : mi(r.less)}. ${r.state1 && r.drive !== undefined && notes.some(n => n.includes('stateon')) ? '' : 'It needs a recreation permit. <button class="lnk" data-a="stateway">Allow it and use that way</button><br>'}`);
   if (W && r.vehicle !== 'truck' && W.there.paved > 300) notes.push(r.vehicle === 'bike' ? `${mi(W.there.paved)} of the way there is paved, ${W.there.long > W.there.paved * .95 ? 'all in one stretch' : `${mi(W.there.long)} at the most in a row`}. A bike without a plate usually isn’t legal on streets, so you may want to trailer it.` : `${mi(W.there.paved)} of the way there is on streets, where a machine without a plate usually isn’t legal. You may want to trailer it.`);
-  $('#rd').innerHTML = `<div class="act" style="margin-top:12px"><button class="btn pri" data-a="go">Start this ride</button><button class="btn${r.map === photos() ? ' on' : ''}" id="b-map" data-a="savemap">${mapBtn(r)}</button>${r.id ? '' : `<button class="btn" data-a="again">${picks.length > 1 ? 'Show me others' : 'Another one'}</button>`}<button class="btn${saved ? ' on' : ''}" data-a="keep">${saved ? 'Saved' : 'Save'}</button>${saved ? '<button class="btn" data-a="rateit">I rode this</button>' : ''}</div>
+  $('#rd').innerHTML = `<div class="act" style="margin-top:12px"><button class="btn pri" data-a="go">Start this ride</button><button class="btn${r.map === photos() ? ' on' : ''}" id="b-map" data-a="savemap">${mapBtn(r)}</button>${r.id ? '' : `<button class="btn" data-a="again">${picks.length > 1 ? 'Show me others' : 'Another one'}</button>`}<button class="btn${saved ? ' on' : ''}" data-a="keep">${saved ? 'Saved' : 'Save'}</button>${saved ? '<button class="btn" data-a="rateit">Rate this ride</button>' : ''}</div>
     ${W ? `<p class="way"><i></i><span>${S.opts.center ? 'From the middle of the map' : 'From here'} to the trail is <b>${mi(W.there.L)}, about ${dur(Math.max(5, W.there.minutes))}</b>. Door to door, the whole trip is about ${dur(trip)}.</span></p>` : ''}${notes.length ? `<div class="note">${notes.join(' ')}</div>` : ''}
     <div class="mix" style="margin-top:16px">${[1, 2, 3, 4].filter(d => r.byDiff[d] / tot > .005).map(d => `<i class="d${d}" style="flex:${r.byDiff[d]}"></i>`).join('')}</div>
     <div class="key">${[1, 2, 3, 4].filter(d => r.byDiff[d] / tot > .005).map(d => `<span><i class="d${d}"></i>${DIFF[d]} ${Math.max(1, Math.round(r.byDiff[d] / tot * 100))}%</span>`).join('')}${r.climb > 15 ? `<span>${(Math.round(r.climb * 3.281 / 50) * 50).toLocaleString()} ft of climbing</span>` : ''}</div>
@@ -393,30 +395,35 @@ async function resume() {
 }
 function enough() {
   if (draw) return nameDraw(); const w = waiting; waiting = null; drop(); liveAt = 0; if (!w?.r) { clearRide(); $('#sheet').hidden = true; mode = ''; return; }
-  ride = w.r; ride.P ||= w.P; fresh = w.fresh || 0; if (w.done > Math.min(2400, ride.length * .25)) rateSheet(w.done); else showRide();
+  ride = w.r; ride.P ||= w.P; fresh = w.fresh || 0; finish(w.done);
 }
 
 /* ---------- marking trails as you ride them ---------- */
-let cells = null, cover = new Map(), lastAt = null, lastHit = null, fresh = 0, saveT = null;
+let cells = null, cover = new Map(), lastAt = null, lastHit = null, from = null, moved = 0, misses = 0, pend = new Set(), fresh = 0, saveT = null;
 const cell = p => Math.floor(p[0] * 94100 / 150) + ',' + Math.floor(p[1] * 110900 / 150);
 function buildCells() {
   cells = new Map(); for (const e of net.edges) if (!e.gone) for (let k = 1; k < e.P.length; k++) { const a = e.P[k - 1], b = e.P[k], n = Math.ceil(dist(a, b) / 75); let was = ''; for (let j = 0; j <= n; j++) { const c = cell([a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n]); if (c === was) continue; was = c; cells.has(c) ? cells.get(c).push([e.i, k]) : cells.set(c, [[e.i, k]]); } }
 }
 // Counts a trail as ridden once you have moved along at least 60% of it. Needs a decent fix, and travel in line with the trail, so crossing one doesn't count.
+// Nothing counts unless you've got 100 m away from where you were in the last minute and a half, so a drifting signal while parked can't mark one.
+const unpend = () => { for (const i of pend) cover.delete(i); pend.clear(); };
+function miss(jump) { lastHit = null; if (jump || ++misses > 2) { from = null; moved = 0; unpend(); } }
 function mark(p, acc) {
   if (acc > 35) return; const a = lastAt, t = Date.now(); if (!a) { lastAt = { p, t }; return; }
-  const d = dist(a.p, p); if (d < 7) return; lastAt = { p, t }; if (d > 200) { lastHit = null; return; } if (d / Math.max(.5, (t - a.t) / 1000) > 27 && t - a.t > 400) { lastHit = null; return; }
+  const d = dist(a.p, p); if (d < 7) return; lastAt = { p, t }; if (d > 200) { miss(true); return; } if (d / Math.max(.5, (t - a.t) / 1000) > 27 && t - a.t > 400) { miss(true); return; }
   if (!cells) buildCells(); const reach = Math.max(14, Math.min(acc, 25)), hx = (p[0] - a.p[0]) * 94100 / d, hy = (p[1] - a.p[1]) * 110900 / d, near = new Set(); let b = null;
   for (const dx of [-60, 0, 60]) for (const dy of [-60, 0, 60]) near.add(cell([p[0] + dx / 94100, p[1] + dy / 110900]));
   for (const c of near) for (const [i, k] of cells.get(c) || []) {
     const e = net.edges[i], u = e.P[k - 1], v = e.P[k], sx = (v[0] - u[0]) * 94100, sy = (v[1] - u[1]) * 110900, l = Math.hypot(sx, sy); if (!l) continue; if (Math.abs(sx * hx + sy * hy) / l < .8) continue;
     const f = Math.max(0, Math.min(1, ((p[0] - u[0]) * 94100 * sx + (p[1] - u[1]) * 110900 * sy) / l / l)), q = dist(p, [u[0] + f * (v[0] - u[0]), u[1] + f * (v[1] - u[1])]); if (q < reach && (!b || q < b.q)) b = { q, i, k, f, l };
   }
-  if (!b) { lastHit = null; return; } const e = net.edges[b.i]; if (e.k === 'R' || e.k === 'F' || e.c) { lastHit = null; return; }
-  const sec = (t - a.t) / 1000; if (going?.r && sec < 15) { learnPace(e, going.r.vehicle, d, sec); clearTimeout(saveT); saveT = setTimeout(save, 4000); }   // a gap over 15 s means you stopped
+  if (!b) { miss(); return; } const e = net.edges[b.i]; if (e.k === 'R' || e.k === 'F' || e.c) { miss(); return; }
+  misses = 0; if (!from) from = { p, t }; else if (dist(from.p, p) >= 100) { from = { p, t }; moved = t; } else if (t - from.t > 9e4) { from = { p, t }; if (t - moved > 9e4) unpend(); }
+  const sec = (t - a.t) / 1000, real = t - moved < 9e4; if (going?.r && real && sec < 15) { learnPace(e, going.r.vehicle, d, sec); clearTimeout(saveT); saveT = setTimeout(save, 4000); }   // a gap over 15 s means you stopped
   let at = b.f * b.l; for (let k = 1; k < b.k; k++) at += dist(e.P[k - 1], e.P[k]);
   const n = Math.max(1, Math.ceil(e.L / 40)), g = cover.get(b.i) || new Set(), x = Math.min(n - 1, Math.floor(at / 40)), y = lastHit?.i === b.i ? lastHit.x : x; for (let m = Math.min(x, y); m <= Math.max(x, y); m++) g.add(m); cover.set(b.i, g); lastHit = { i: b.i, x };
-  if (g.size >= Math.ceil(n * .6) && !ridden(e)) { S.ridden[e.key] = 1; fresh += e.L; paintRode(); clearTimeout(saveT); saveT = setTimeout(save, 1500); }
+  if (g.size >= Math.ceil(n * .6) && !ridden(e)) pend.add(b.i);
+  if (!real || !pend.size) return; for (const i of pend) { const f = net.edges[i]; S.ridden[f.key] = 1; fresh += f.L; } pend.clear(); paintRode(); clearTimeout(saveT); saveT = setTimeout(save, 1500);
 }
 const paced = v => Object.values(PACE[v] || {}).reduce((s, b) => s + b[2], 0), known = v => paced(v) > 3200;
 function paceLine(v) { const x = Math.round((paceOf(v) - 1) * 20) * 5; return `${VEH[v]}: ${x ? `about ${Math.abs(x)}% ${x > 0 ? 'faster' : 'slower'} than my guess` : 'right about what I guessed'}, from ${mi(paced(v))} of riding.`; }
@@ -441,7 +448,12 @@ function startRide() {
 }
 function stopRide() {
   const g = going, r = g.r; going = null; live(true); awake(false); try { speechSynthesis.cancel(); } catch { } document.body.classList.remove('riding'); $('#nav').hidden = true; $('#find').hidden = false; map.easeTo({ bearing: 0 }); if (saveT) save();
-  if (!r) { clearRide(); return; } ride = r; if (g.done > Math.min(2400, r.length * .25)) rateSheet(g.done); else showRide();
+  if (!r) { clearRide(); return; } ride = r; finish(g.done);
+}
+// Rate a ride only if GPS saw you on a good part of it. Otherwise say plainly what was logged.
+function finish(done) {
+  if (done > Math.min(2400, ride.length * .25)) return rateSheet(done);
+  showRide(); toast(fresh > 80 ? `Logged ${mi(fresh)} of trail.` : 'Nothing logged. Trails only count once GPS sees you riding them.');
 }
 function voiceBtn() { const b = $('#b-voice'); b.classList.toggle('mute', S.mute); b.setAttribute('aria-label', S.mute ? 'Turn voice on' : 'Turn voice off'); }
 
@@ -464,7 +476,7 @@ function takeOut(k) {
 /* ---------- rating a ride ---------- */
 const WISH = { hard: ['Rougher', 1], soft: ['Smoother', -1], curve: ['More curves', 1], hill: ['More hills', 1], view: ['Better views', 1] };
 function rateSheet(done) {
-  rate ||= { up: null, wish: {}, done, fresh }; const all = ride.keys && net.edges.filter(e => ride.keys.includes(e.key)), left = all?.filter(e => !ridden(e) && e.k !== 'R') || [];
+  rate ||= { up: null, wish: {}, done, fresh }; const all = ride.keys && net.edges.filter(e => ride.keys.includes(e.key)), left = rate.done > ride.length * .5 && all?.filter(e => !ridden(e) && e.k !== 'R') || [];
   open(`<h2>How was it?</h2><p class="soft">${esc(rideName(ride))}${rate.done ? `. You covered ${mi(rate.done)} of it` : ''}${rate.fresh > 80 ? `, and ${mi(rate.fresh)} was new ground` : ''}.</p>
     <div class="thumbs"><button data-a="thumb" data-v="1" aria-pressed="${rate.up === 1}"><svg viewBox="0 0 24 24"><path d="M7 11v9H3v-9zM7 11l4-8c1.700 2 2.500 2.500 2 6h6c1.500 0 2.200 1 2 2.300l-1.300 7c-.2 1-1 1.700-2 1.700H7"/></svg>Fun</button><button data-a="thumb" data-v="-1" aria-pressed="${rate.up === -1}"><svg viewBox="0 0 24 24"><path d="M7 13V4H3v9zM7 13l4 8c1.700-1 2.500-2.500 2-6h6c1.500 0 2.200-1 2-2.300l-1.300-7c-.2-1-1-1.700-2-1.700H7"/></svg>Not great</button></div>
     ${rate.up === null ? '' : `<h3>What do you want more of next time?</h3><div class="moods">${Object.entries(WISH).map(([k, v]) => `<button data-a="wish" data-v="${k}" aria-pressed="${!!rate.wish[k]}">${v[0]}</button>`).join('')}</div>`}
@@ -540,7 +552,7 @@ function saveDraw() {
 function savedSheet() {
   if (!going) clearRide(); const it = (x, t, s, k) => `<div class="item"><button data-a="${k}" data-id="${x.id}">${esc(t)}<small>${s}</small></button><button class="del" data-a="del" data-id="${x.id}" aria-label="Delete ${esc(t)}"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg></button></div>`;
   const rode = net.edges.reduce((s, e) => s + (ridden(e) && !e.gone ? e.L : 0), 0), L = learned(), all = net.edges.reduce((s, e) => s + (!e.c && e.k !== 'F' && e.k !== 'R' ? e.L : 0), 0);
-  open(`<h2>Saved</h2><p class="soft">${rode ? `You’ve ridden ${mi(rode)} out of ${mi(all)} of dirt. Those trails glow green on the map.` : `Trails get marked as you ride them with location on. There’s ${mi(all)} of dirt to go.`}</p>${S.taste.n ? `<p class="soft">From ${S.taste.n} rating${S.taste.n > 1 ? 's' : ''}: ${L ? L[0].toLowerCase() + L.slice(1) : 'no clear pattern yet.'} <button class="lnk" data-a="forget">Start over</button></p>` : ''}
+  open(`<h2>Saved</h2><p class="soft">${rode ? `You’ve ridden ${mi(rode)} out of ${mi(all)} of dirt. Those trails glow green on the map. <button class="lnk" data-a="unride">Clear them</button>` : `Nothing ridden yet. Trails only count once GPS sees you riding them. There’s ${mi(all)} of dirt to go.`}</p>${S.taste.n ? `<p class="soft">From ${S.taste.n} rating${S.taste.n > 1 ? 's' : ''}: ${L ? L[0].toLowerCase() + L.slice(1) : 'no clear pattern yet.'} <button class="lnk" data-a="forget">Start over</button></p>` : ''}
     ${Object.keys(VEH).some(known) ? `<h3>Your pace</h3><p class="soft">${Object.keys(VEH).filter(known).map(paceLine).join('<br>')} <button class="lnk" data-a="forgetpace">Start over</button></p>` : ''}<h3>Rides</h3>${S.rides.length ? S.rides.map(r => it(r, r.name, `${mi(r.length)}, ${dur(r.minutes)}, ${VEH[r.vehicle]}`, 'openride')).join('') : '<p class="soft">No saved rides yet. Pick one and tap Save.</p>'}
     <h3>My trails</h3>${S.mine.length ? S.mine.map(t => it(t, t.name, `${mi(lineLen(t.P))}, ${DIFF[t.d]}`, 'openmine')).join('') : '<p class="soft">None yet. Use Draw to trace one or record it while you ride.</p>'}
     <h3>Backup</h3><p class="soft">Everything here lives only on this phone. Save a backup now and then.</p><div class="act" style="margin-top:8px"><button class="btn" data-a="backup">Save a backup</button><button class="btn" data-a="restore">Load a backup</button></div>`, 'saved');
@@ -584,7 +596,7 @@ async function savemap() {
 async function restore(f) {
   try {
     const d = JSON.parse(await f.text()); if (d.app !== 'caliche') throw 0; const add = (a, b) => { const h = new Set(a.map(x => x.id)); return a.concat((b || []).filter(x => x && x.id && Array.isArray(x.P) && x.P.length > 1 && !h.has(x.id))); };
-    S.mine = add(S.mine, d.mine); S.rides = add(S.rides, d.rides); S.over = { ...d.over, ...S.over }; S.ridden = { ...d.ridden, ...S.ridden }; S.like = { ...d.like, ...S.like }; if (!S.taste.n && d.taste) S.taste = { ...S.taste, ...d.taste }; if (d.pace && !Object.keys(S.pace).length) S.pace = setPace(d.pace); const has = new Set(S.blocks.map(b => b.id)); S.blocks = S.blocks.concat((d.blocks || []).filter(b => b && b.id && WHY[b.why] && Array.isArray(b.p) && !has.has(b.id))); save(); rebuild(); savedSheet(); toast('Backup loaded and added to what’s here.');
+    S.mine = add(S.mine, d.mine); S.rides = add(S.rides, d.rides); S.over = { ...d.over, ...S.over }; if (d.rv === 1) S.ridden = { ...d.ridden, ...S.ridden }; S.like = { ...d.like, ...S.like }; if (!S.taste.n && d.taste) S.taste = { ...S.taste, ...d.taste }; if (d.pace && !Object.keys(S.pace).length) S.pace = setPace(d.pace); const has = new Set(S.blocks.map(b => b.id)); S.blocks = S.blocks.concat((d.blocks || []).filter(b => b && b.id && WHY[b.why] && Array.isArray(b.p) && !has.has(b.id))); save(); rebuild(); savedSheet(); toast('Backup loaded and added to what’s here.');
   } catch { toast('That file isn’t a Caliche backup.'); }
 }
 
@@ -599,6 +611,7 @@ const ACT = {
   rodeall() { const K = new Set(ride.keys); for (const e of net.edges) if (K.has(e.key) && e.k !== 'R') S.ridden[e.key] = 1; save(); paintRode(); toast('Marked as ridden.'); redo(rateSheet); },
   stateway() { S.opts.state = true; save(); for (const x of picks) x.way = null; if (way(ride) && ride.drive !== undefined) ride.drive = ride.way.there.minutes; showRide(); },
   stateon() { S.opts.state = true; save(); roll(lastFrom, false, lastPlace); },
+  unride() { if (!confirm('Clear every trail marked as ridden?')) return; S.ridden = {}; cover = new Map(); save(); paintRode(); savedSheet(); },
   forget() { if (!confirm('Forget what your ratings taught the ride picker?')) return; S.taste = { ...DEF.taste }; S.like = {}; save(); savedSheet(); }, gpx() { gpx(rideName(ride), ride.P); },
   ridden() { const ids = wholeTrail(net, sel), on = ids.every(j => ridden(net.edges[j])); for (const j of ids) { const e = net.edges[j]; if (on) { delete S.ridden[e.key]; for (const k of e.was || []) delete S.ridden[k]; } else S.ridden[e.key] = 1; } save(); paintRode(); showTrail(sel); },
   async way(b) { b.disabled = true; b.textContent = 'Finding the way…'; if (await findMe() && await loadStreets()) { origin = gps.p; S.opts.center = false; const r = ride; if (!way(r)) toast('No street route from here to that trail. Use Directions instead.'); } showRide(!ride.way); },
@@ -609,7 +622,7 @@ const ACT = {
   undo() { draw.P.pop(); paintDraw(); }, async rec() { try { await locate(); } catch (e) { return toast(e.message); } draw.P = []; draw.parts = []; draw.rec = true; follow = true; gpsBtn(); awake(true); drawSheet(); map.easeTo({ center: gps.p, zoom: 15.5 }); }, drawn: nameDraw, dset(b) { draw.name = $('#dn').value; draw[b.dataset.o] = b.dataset.v; nameDraw(); }, dsave: saveDraw,
   openride(b) { ride = structuredClone(S.rides.find(r => r.id === b.dataset.id)); ride.minutes *= (ride.pm || 1) / paceOf(ride.vehicle); ride.pm = paceOf(ride.vehicle); picks = [ride]; origin = null; showRide(); }, openmine(b) { const e = net.edges.find(e => e.id === b.dataset.id); showTrail(e.i, true); },
   del(b) { if (!confirm('Delete this?')) return; S.rides = S.rides.filter(r => r.id !== b.dataset.id); const n = S.mine.length; S.mine = S.mine.filter(t => t.id !== b.dataset.id); save(); if (S.mine.length !== n) rebuild(); savedSheet(); },
-  backup() { share(new File([JSON.stringify({ app: 'caliche', at: new Date().toISOString(), mine: S.mine, rides: S.rides, over: S.over, ridden: S.ridden, like: S.like, taste: S.taste, pace: S.pace, blocks: S.blocks })], 'caliche-backup.json', { type: 'application/json' })); }, restore() { $('#file').click(); },
+  backup() { share(new File([JSON.stringify({ app: 'caliche', at: new Date().toISOString(), mine: S.mine, rides: S.rides, over: S.over, ridden: S.ridden, rv: S.rv, like: S.like, taste: S.taste, pace: S.pace, blocks: S.blocks })], 'caliche-backup.json', { type: 'application/json' })); }, restore() { $('#file').click(); },
   block(b) { block(b.dataset.v); }, unblock(b) { S.blocks = S.blocks.filter(x => x.id !== b.dataset.id); save(); const at = net.edges[sel].P[0]; rebuild(); sel = null; const e = net.edges.find(e => !e.gone && dist(e.P[0], at) < 1) || net.edges.reduce((m, e) => { const d = onLine(e.P, at).d; return d < m.d ? { d, i: e.i } : m; }, { d: Infinity }); showTrail(e.i); toast('Open again. Rides can use it.'); },
   resume, enough, scrap() { if (!confirm('Throw away this recording?')) return; draw = null; live(true); close(); }, savemap, forgetpace() { if (!confirm('Go back to my guesses for ride times?')) return; S.pace = setPace({}); save(); savedSheet(); },
   base(b) { setBase(b.dataset.v); const t = $('#sheet').scrollTop; layerSheet(); $('#sheet').scrollTop = t; }, offline
