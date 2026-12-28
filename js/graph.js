@@ -33,6 +33,7 @@ export class Network {
   }
   // mine: [{id, name, kind, P}], over: {key: {k, d, gone}}, blocks: [{id, p, why, v}]
   rebuild(mine, over, blocks = []) {
+    this.mine = mine;
     let E = this.base.map(e => { let o = over[e.key]; for (const k of e.was) o ||= over[k]; return o ? { ...e, k: o.k || e.k, w: o.k ? 0 : e.w, d: o.d || e.d, gone: !!o.gone, guess: o.k ? 0 : e.guess } : e; });
     for (const t of mine) E = this.attach(E, t);
     for (const b of blocks) this.cut(E, b);
@@ -58,36 +59,41 @@ export class Network {
     c[1][0] = c[0][c[0].length - 1]; c[2][0] = c[1][c[1].length - 1];
     const v = e.stub && RANK[e.stub] > RANK[b.v] ? e.stub : b.v; E[best.i] = { ...e, i: -1, P: c[0], L: lineLen(c[0]), stub: v, bid: b.id }; E.push({ ...e, i: -1, P: c[1], L: lineLen(c[1]), stop: b.v, stub: null, bid: b.id }, { ...e, i: -1, P: c[2], L: lineLen(c[2]), stub: v, bid: b.id });
   }
-  // Join a drawn trail to whatever it touches: each end within 60 m of a trail is connected there.
+  // Join a drawn trail to the trails it touches: each end to the nearest one within 60 m, and every trail it crosses.
   attach(E, t) {
-    const P = t.P.map(p => [+p[0].toFixed(5), +p[1].toFixed(5)]);
-    E = E.slice();
-    for (const end of [0, 1]) {
-      const p = end ? P[P.length - 1] : P[0]; let best = null;
-      for (let i = 0; i < E.length; i++) {
-        const e = E[i]; if (e.k === 'F' || e.id === t.id) continue;
-        const q0 = e.P[0], pad = e.L / KX + .001; if (Math.abs(q0[0] - p[0]) > pad || Math.abs(q0[1] - p[1]) > pad) continue;
-        for (let s = 0; s < e.P.length - 1; s++) {
-          const a = e.P[s], b = e.P[s + 1], dx = (b[0] - a[0]) * KX, dy = (b[1] - a[1]) * KY, l = dx * dx + dy * dy;
-          const f = l ? Math.max(0, Math.min(1, ((p[0] - a[0]) * KX * dx + (p[1] - a[1]) * KY * dy) / l)) : 0;
-          const q = [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])], d = dist(p, q);
-          if (d < 60 && (!best || d < best.d)) best = { d, i, s, q: [+q[0].toFixed(5), +q[1].toFixed(5)] };
-        }
-      }
-      if (!best) continue;
-      const e = E[best.i], q = best.q;
-      if (nk(q) !== nk(e.P[0]) && nk(q) !== nk(e.P[e.P.length - 1])) {
-        const A = e.P.slice(0, best.s + 1).concat([q]), B = [q].concat(e.P.slice(best.s + 1));
-        if (nk(A[A.length - 2]) === nk(q)) A.pop(); if (nk(B[1]) === nk(q)) B.shift();
-        E[best.i] = { ...e, i: -1, P: A, L: lineLen(A) }; E.push({ ...e, i: -1, P: B, L: lineLen(B) });
-      }
-      if (nk(q) !== nk(p)) end ? P.push(q) : P.unshift(q);
-    }
-    E.push({ i: -1, k: t.kind || 'T', c: '', pv: '', src: 'Y', guess: 0, d: t.d || 2, n: t.name || 'My trail', L: lineLen(P), P, key: t.id, id: t.id, cv: 4, hl: 4, vw: 4, up: 0, dn: 0, L0: 1 });
+    const P = t.P.map(p => [+p[0].toFixed(5), +p[1].toFixed(5)]).filter((p, i, a) => !i || nk(p) !== nk(a[i - 1])); if (P.length < 2) return E;
+    const W = weld(P, E, e => e.k !== 'F' && !e.gone && e.id !== t.id); E = E.slice(); for (const [i, at] of W.cuts) { const e = E[i], C = chop(e.P, at); E[i] = { ...e, i: -1, P: C[0], L: lineLen(C[0]) }; for (const Q of C.slice(1)) E.push({ ...e, i: -1, P: Q, L: lineLen(Q) }); }
+    const C = chop(W.P, W.at); C.forEach((Q, j) => E.push({ i: -1, k: t.kind || 'T', c: '', pv: '', src: 'Y', guess: 0, d: t.d || 2, n: t.name || 'My trail', L: lineLen(Q), P: Q, key: C.length > 1 ? t.id + '.' + j : t.id, was: C.length > 1 ? [t.id] : [], id: t.id, cv: 4, hl: 4, vw: 4, up: 0, dn: 0, L0: 1, w: 0 }));
     return E;
   }
 }
 
+// Where a drawn line P meets the lines in E: at its ends (the nearest within reach) and at every crossing. Returns P with those spots in it,
+// at: how far along P they are, cuts: Map of index in E to the spots to cut it at. Spots are rounded the same on both sides, so they become one junction.
+export function weld(P, E, ok, reach = 60, ends = [1, 1]) {
+  const cuts = new Map(), on = [], rd = p => [+p[0].toFixed(5), +p[1].toFixed(5)], put = (i, q) => cuts.has(i) ? cuts.get(i).push(q) : cuts.set(i, [q]); let x0 = 180, x1 = -180, y0 = 90, y1 = -90; for (const p of P) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  const best = [null, null], m = reach / KX * 1.3, C = [0]; for (let k = 1; k < P.length; k++) C.push(C[k - 1] + dist(P[k - 1], P[k]));
+  E.forEach((e, i) => {
+    if (!ok(e)) return; const q = e.P[0], pad = e.L / KX + m; if (q[0] < x0 - pad || q[0] > x1 + pad || q[1] < y0 - pad || q[1] > y1 + pad) return;
+    for (const j of [0, 1]) if (ends[j]) { const c = onLine(e.P, j ? P[P.length - 1] : P[0]); if (c.d < reach && (!best[j] || c.d < best[j].d)) best[j] = { ...c, i }; }
+    let last = -99; for (let b = 1; b < P.length; b++) {
+      const p = P[b - 1], u = P[b], ux = Math.min(p[0], u[0]), vx = Math.max(p[0], u[0]), uy = Math.min(p[1], u[1]), vy = Math.max(p[1], u[1]);
+      for (let a = 1; a < e.P.length; a++) {
+        const c = e.P[a - 1], d = e.P[a]; if (Math.max(c[0], d[0]) < ux || Math.min(c[0], d[0]) > vx || Math.max(c[1], d[1]) < uy || Math.min(c[1], d[1]) > vy) continue;
+        const rx = u[0] - p[0], ry = u[1] - p[1], sx = d[0] - c[0], sy = d[1] - c[1], z = rx * sy - ry * sx; if (!z) continue; const f = ((c[0] - p[0]) * sy - (c[1] - p[1]) * sx) / z, g = ((c[0] - p[0]) * ry - (c[1] - p[1]) * rx) / z; if (f < 0 || f > 1 || g < 0 || g > 1) continue;
+        const at = C[b - 1] + f * (C[b] - C[b - 1]); if (at - last < 15) continue; last = at; const w = rd([p[0] + f * rx, p[1] + f * ry]); put(i, w); on.push([at, w]);   // traced over a trail, a line crosses it again and again, so once per 15 m will do
+      }
+    }
+  });
+  const L = C[C.length - 1], O = []; let A = on.sort((a, b) => a[0] - b[0]); const S = A.map(x => x[1]); let k = 0; for (let b = 0; b < P.length; b++) { while (k < A.length && A[k][0] < C[b]) { O.push(A[k][1]); k++; } O.push(P[b]); } while (k < A.length) O.push(A[k++][1]);
+  for (const j of [0, 1]) if (best[j]) { const q = rd(best[j].x), e = j ? O[O.length - 1] : O[0]; put(best[j].i, q); S.push(e); if (nk(q) !== nk(e)) j ? O.push(q) : O.unshift(q); }
+  return { P: O.filter((p, i) => !i || nk(p) !== nk(O[i - 1])), at: S, cuts, ends: best.map(b => b ? b.d : null) };
+}
+// Cut a line at spots that lie on it. Always gives at least one piece.
+function chop(P, S) {
+  const has = new Set(P.map(nk)); for (const q of S) { if (has.has(nk(q))) continue; let b = null, k = 1; for (let i = 1; i < P.length; i++) { const d = onLine([P[i - 1], P[i]], q).d; if (b === null || d < b) { b = d; k = i; } } P = P.slice(0, k).concat([q], P.slice(k)); has.add(nk(q)); }
+  const at = new Set(S.map(nk)), out = []; let c = [P[0]]; for (let i = 1; i < P.length; i++) { c.push(P[i]); if (i < P.length - 1 && at.has(nk(P[i]))) { out.push(c); c = [P[i]]; } } out.push(c); return out.length > 1 ? out.filter(Q => Q.length > 2 || nk(Q[0]) !== nk(Q[1])) : out;
+}
 // The closest spot on a line to p: how far off it is, and how far along.
 export function onLine(P, p) {
   let c = 0, b = { d: Infinity, at: 0 }; for (let k = 1; k < P.length; k++) {
@@ -348,21 +354,37 @@ export function wholeTrail(net, i) {
 // Streets, used only to get from where you are to a trail. e: [class, one-way, polyline, 1 if it is dirt]
 const STREET = { motorway: 62, trunk: 52, primary: 38, secondary: 38, tertiary: 32, unclassified: 27, residential: 22, living_street: 12, service: 12, link: 35, track: 15 };
 // How much worse a mile of pavement feels than a mile of dirt when picking the way for a dirt bike. Pavement eats knobby tires, so it goes well out of
-// its way for dirt, and busy roads count extra. Land that is switched off still costs more than any of it.
-export const TIRE = { mile: 12, busy: 1.2, land: 120 };
+// its way for dirt, and fast or busy roads count four times over. Land that is switched off still costs more than any of it.
+export const TIRE = { mile: 12, busy: 4, land: 120 };
 export class Streets {
   constructor(d) { this.edges = d.edges.map(e => { const P = decode(e[2]); return { h: d.kinds[e[0]], ow: e[1], dirt: !!e[3], P, L: lineLen(P) }; }); }
+  // Drawn trails joined to the streets they reach or cross. Done once per version of the trail map. Never joined to a highway.
+  tie(net) {
+    if (this.tied?.edges === net.edges) return this.tied; let S = this.edges; const Y = new Map(), join = [], ends = new Set((net.mine || []).flatMap(t => [t.P[0], t.P[t.P.length - 1]]).map(nk));
+    for (const e of net.edges) {
+      if (e.src !== 'Y' || e.gone || e.k === 'F' || e.stop) continue; const W = weld(e.P, S, x => !/motorway|trunk|link/.test(x.h), 60, [0, 0]), at = W.at; let near = [];
+      // an end may already reach a trail, so its own spot is tied to the street as well. One that touches nothing gets a longer reach
+      for (const p of e.P) if (ends.has(nk(p))) { let b = null; const v = net.ids.get(nk(p)), lone = v !== undefined && net.adj[v].length === 1, far = lone ? 120 : 60; S.forEach((x, i) => { if (/motorway|trunk|link/.test(x.h)) return; const q = x.P[0], pad = x.L / KX + .0015; if (Math.abs(q[0] - p[0]) > pad || Math.abs(q[1] - p[1]) > pad) return; const c = onLine(x.P, p); if (c.d < far && (!b || c.d < b.d)) b = { ...c, i }; }); if (b) near.push([p, b]); }
+      for (const [p, b] of near) { const q = [+b.x[0].toFixed(5), +b.x[1].toFixed(5)]; W.cuts.has(b.i) ? W.cuts.get(b.i).push(q) : W.cuts.set(b.i, [q]); at.push(p); if (nk(p) !== nk(q)) join.push([p, q]); }
+      if (!W.cuts.size) continue; S = S.slice(); for (const [i, c] of W.cuts) { const x = S[i], C = chop(x.P, c); S[i] = { ...x, P: C[0], L: lineLen(C[0]) }; for (const Q of C.slice(1)) S.push({ ...x, P: Q, L: lineLen(Q) }); } Y.set(e.i, chop(W.P, at));
+    }
+    return this.tied = { edges: net.edges, S, Y, join };
+  }
   // One graph of streets plus the dirt this vehicle may use. fast roads are for the truck only.
   build(net, o, out4) {
     const E = [], ids = new Map(), pos = [], out = [], into = [], road = [], id = p => { const k = nk(p); let v = ids.get(k); if (v === undefined) { v = pos.length; ids.set(k, v); pos.push(p); out.push([]); into.push([]); } return v; };
-    const knob = o.vehicle === 'bike' && !out4;
+    const knob = o.vehicle === 'bike' && !out4, tied = this.tie(net);
     const add = (P, L, t, ow, paved, land = '', slow = 1, busy = 1, up = 0, dn = 0) => { const i = E.length, a = id(P[0]), b = id(P[P.length - 1]); E.push({ slow, busy, up, dn, P, L, t, m: land ? (knob ? miles(L) * TIRE.land : t * 6) + 2 : knob && paved ? miles(L) * TIRE.mile * busy + t : t * slow, a, b, ow, paved, land }); out[a].push(i); into[b].push(i); if (!ow) { out[b].push(i); into[a].push(i); } };
-    for (const e of this.edges) { if (o.vehicle !== 'truck' && (e.h === 'motorway' || e.h === 'trunk')) continue; add(e.P, e.L, miles(e.L) / (e.dirt ? Math.min(20, STREET[e.h]) : STREET[e.h]) * 60 + .05, e.ow, !e.dirt, '', 1, /primary|secondary|link/.test(e.h) ? TIRE.busy : 1); if (!/motorway|service|track/.test(e.h)) road[ids.get(nk(e.P[0]))] = road[ids.get(nk(e.P[e.P.length - 1]))] = 1; }
+    for (const e of tied.S) { if (o.vehicle !== 'truck' && (e.h === 'motorway' || e.h === 'trunk')) continue; add(e.P, e.L, miles(e.L) / (e.dirt ? Math.min(20, STREET[e.h]) : STREET[e.h]) * 60 + .05, e.ow, !e.dirt, '', 1, /primary|secondary|link/.test(e.h) ? TIRE.busy : 1); if (!/motorway|service|track/.test(e.h)) road[ids.get(nk(e.P[0]))] = road[ids.get(nk(e.P[e.P.length - 1]))] = 1; }
     // some trail systems can only be reached over land that is switched off for rides: used when there is no other way, and reported
     const any = { ...o, priv: true, state: true, diff: out4 ? 4 : Math.max(3, o.diff) };
+    for (const e of net.edges) {   // your own trails, however hard you rated them, and preferred over anything else like them
+      if (e.src !== 'Y' || !usable(e, { ...any, diff: 4 })) continue; const t = minutes(e, o.vehicle); for (const P of tied.Y.get(e.i) || [e.P]) { const L = lineLen(P); add(P, L, t * L / Math.max(1, e.L) * (out4 || o.nav ? 1 : 1.3), 0, false, '', o.nav ? .3 : 1); E[E.length - 1].own = e.n; }
+    }
+    for (const P of tied.join) { add(P, lineLen(P), miles(lineLen(P)) / 8 * 60, 0, false); E[E.length - 1].tie = 1; }
     if (o.nav) {   // straight to a spot: hard but not extreme trails, and never past a house or through a farm or business
-      for (const e of net.edges) if (e.k !== 'R' && !e.yard && usable(e, { ...any, diff: 3, priv: o.priv })) add(e.P, e.L, minutes(e, o.vehicle), 0, false, e.pv, (e.pv === 'P' ? 1.3 : 1) * (e.w === 4 ? 2.5 : 1) * (e.d > 2 ? 1.3 : 1), 1, e.up * e.L / e.L0, e.dn * e.L / e.L0);
-    } else for (const e of net.edges) if (e.k !== 'R' && usable(e, any)) add(e.P, e.L, minutes(e, o.vehicle) * (out4 ? 1 : 1.3), 0, false, e.pv === 'P' && !o.priv || e.pv === 'S' && !o.state ? e.pv : '', out4 && e.d > 2 ? e.d - 1 : 1);
+      for (const e of net.edges) if (e.k !== 'R' && e.src !== 'Y' && !e.yard && usable(e, { ...any, diff: 3, priv: o.priv })) add(e.P, e.L, minutes(e, o.vehicle), 0, false, e.pv, (e.pv === 'P' ? 1.3 : 1) * (e.w === 4 ? 2.5 : 1) * (e.d > 2 ? 1.3 : 1), 1, e.up * e.L / e.L0, e.dn * e.L / e.L0);
+    } else for (const e of net.edges) if (e.k !== 'R' && e.src !== 'Y' && usable(e, any)) add(e.P, e.L, minutes(e, o.vehicle) * (out4 ? 1 : 1.3), 0, false, e.pv === 'P' && !o.priv || e.pv === 'S' && !o.state ? e.pv : '', out4 && e.d > 2 ? e.d - 1 : 1);
     return { E, pos, ids, out, into, road, at: k => { const v = ids.get(k); return v === undefined ? null : [...new Set([...out[v], ...into[v]])].map(i => E[i].a === v ? E[i].P : E[i].P.slice().reverse()); } };
   }
   // The closest spots on the graph to where you are.
@@ -392,7 +414,7 @@ export class Streets {
   nav(net, o, from, to) {
     const g = this.build(net, { ...o, nav: true, state: true }), S = this.snap(g, from), T = this.snap(g, to, 2500, 60); if (!S.length) return { fail: 'start' }; if (!T.length) return { fail: 'end' };
     let s = null, near = null; const go = pave => {
-      for (const e of g.E) e.m = e.paved ? miles(e.L) * pave * (e.busy > 1 ? 1.6 : 1) + e.t : e.t * e.slow;
+      for (const e of g.E) e.m = e.paved ? miles(e.L) * (o.vehicle === 'bike' && e.busy > 1 ? Math.max(25, pave * 3) : pave) + e.t : e.t * e.slow;
       if (!s) { let most = -1; for (const x of S.slice(0, 8)) { const { D } = this.flood(g, x, false, null); let c = 0; for (const d of D) if (d < Infinity) c++; if (c > most * 1.5) { most = c; s = x; } if (c > g.pos.length * .4) break; } }
       const { D, by } = this.flood(g, s, false, null); let b = null; if (near === null) { const t = T.find(t => D[g.E[t.i].a] < Infinity || !g.E[t.i].ow && D[g.E[t.i].b] < Infinity || t.i === s.i); if (!t) return null; near = t.d + 40; }
       for (const t of T) {   // as close to the spot as you can get, the same place for every version
@@ -406,6 +428,11 @@ export class Streets {
     let dirt = all.find(w => share(w) >= .8); if (!dirt) { dirt = all[0]; for (const w of all.slice(1)) if (dirt.paved - w.paved > 320 && w.minutes - dirt.minutes < 6 * miles(dirt.paved - w.paved) + 2) dirt = w; }
     return { dirt, quick };
   }
+  // Does each end of a drawn trail reach a road or trail this vehicle can use? Returns [start, end].
+  ends(net, o, t) {
+    const g = this.build(net, { ...o, nav: true, state: true, priv: true });
+    return [t.P[0], t.P[t.P.length - 1]].map(p => { const v = g.ids.get(nk([+p[0].toFixed(5), +p[1].toFixed(5)])); if (v === undefined) return false; const seen = new Map([[v, 0]]), st = [v]; while (st.length) { const u = st.pop(); for (const i of g.out[u].concat(g.into[u])) { const e = g.E[i], w = e.a === u ? e.b : e.a, c = seen.get(u) + e.L; if (!e.own && !e.tie) return true; if (c < 125 && !(seen.get(w) <= c)) { seen.set(w, c); st.push(w); } } } return false; });
+  }
   join(g, s, t, v, by) {
     const S = g.E[s.i], T = g.E[t.i], cut = (e, a, b) => { const P = a <= b ? part(e.P, a, b) : part(e.P, b, a).reverse(); return P.length ? P : [t.x]; }, legs = [], add = (e, P, L, fwd) => legs.push({ P, L, t: e.t * L / Math.max(1, e.L), e, up: (fwd ? e.up : e.dn) * L / Math.max(1, e.L) });
     if (v < 0) add(S, cut(S, s.at, t.at), Math.abs(t.at - s.at), t.at >= s.at);
@@ -414,13 +441,13 @@ export class Streets {
       while (by[u] >= 0 && n++ < 9000) { const e = g.E[by[u]], f = e.b === u; add(e, f ? e.P : e.P.slice().reverse(), e.L, f); u = f ? e.a : e.b; }
       add(S, cut(S, s.at, u === S.b ? S.L : 0), u === S.b ? S.L - s.at : s.at, u === S.b);
     }
-    const P = [s.x], tm = [0], bits = [], land = { P: 0, S: 0 }; let L = 0, min = 0, paved = 0, long = 0, run = 0, up = 0, dim = 0;
+    const P = [s.x], tm = [0], bits = [], land = { P: 0, S: 0 }; let L = 0, min = 0, paved = 0, long = 0, run = 0, up = 0, busy = 0, own = 0; const mine = new Set();
     for (const x of legs.reverse()) {
       const l = Math.max(.01, lineLen(x.P)); let q = P[P.length - 1], c = 0; if (!bits.length || bits[bits.length - 1].paved !== x.e.paved) bits.push({ paved: x.e.paved, P: [q] });
       for (const p of x.P) { const d = dist(q, p); c = Math.min(l, c + d); if (d < .5) continue; P.push(p); tm.push(min + x.t * c / l); bits[bits.length - 1].P.push(p); q = p; }
-      L += x.L; min += x.t; up += x.up; if (x.e.paved) { paved += x.L; run += x.L; long = Math.max(long, run); } else { if (x.L > 60) run = 0; if (x.e.land) land[x.e.land] += x.L; }
+      L += x.L; min += x.t; up += x.up; if (x.e.paved) { paved += x.L; run += x.L; long = Math.max(long, run); if (x.e.busy > 1) busy += x.L; } else { if (x.L > 60) run = 0; if (x.e.own) { own += x.L; mine.add(x.e.own); } if (x.e.land) land[x.e.land] += x.L; }
     }
-    return { P, tm, bits: bits.filter(b => b.P.length > 1), L, minutes: min, paved, long, land, climb: up, off: t.d, from: s.d, end: t.x, forks: P.length > 2 ? forks(P, g.at) : [] };
+    return { P, tm, bits: bits.filter(b => b.P.length > 1), L, minutes: min, paved, busy, own, mine: [...mine], long, land, climb: up, off: t.d, from: s.d, end: t.x, forks: P.length > 2 ? forks(P, g.at) : [] };
   }
   // The fastest way from where you are to a real road, or to a given spot. Null if there is none.
   exit(net, o, from, to) {

@@ -186,8 +186,15 @@ function showTrail(i, zoom, at) {
     <div class="nums"><div><b>${mi(L)}</b>long</div>${e.k === 'F' || e.c ? '' : `<div><b>${DIFF[e.d]}</b>${S.over[e.key]?.d ? 'you rated it' : 'estimated'}</div>`}</div>${note}${B.map(b => `<div class="note red">You marked ${WHY[b.why][1]} here on ${day(b.t)}. <button class="lnk" data-a="unblock" data-id="${b.id}">It’s open now</button></div>`).join('')}
     ${e.c ? '' : `<div class="act">${e.k === 'F' ? '' : `<button class="btn pri" data-a="goto">Take me there</button><button class="btn" data-a="here">Find a ride here</button>${rid ? '<button class="btn" data-a="ridden">I haven’t ridden this</button>' : ''}`}<button class="btn" data-a="edit">Fix this trail</button></div>`}
     <div class="act"><a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${mid[1]},${mid[0]}&dirflg=d">Apple Maps</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps?t=k&z=17&q=${mid[1]},${mid[0]}">Google satellite</a></div>
-    <p class="soft" style="margin-top:14px">Source: ${SRC[e.src]}.</p>`, 'trail'); if (!dest || at || sel !== dest.i) dest = { p: onLine(e.P, at || mid).x || mid, name: e.n || 'that trail', i };
+    <p class="soft" style="margin-top:14px">Source: ${SRC[e.src]}.</p>`, 'trail'); if (e.src === 'Y') linked(e); if (!dest || at || sel !== dest.i) dest = { p: onLine(e.P, at || mid).x || mid, name: e.n || 'that trail', i };
   if (zoom) fit(ids.flatMap(j => E[j].P));
+}
+// On one of your own trails: say whether routes can get onto it, and circle an end that doesn't reach anything.
+async function linked(e) {
+  const t = S.mine.find(t => t.id === e.id), P = $('#body .soft'); if (!t || !P) return; const add = h => { if (P.isConnected) P.insertAdjacentHTML('afterend', `<div class="note">${h}</div>`); };
+  if (e.k === 'F') return add('Marked foot only, so routes won’t use it. Change that with Fix this trail.'); if (!await loadStreets() || !P.isConnected) return; await new Promise(r => setTimeout(r, 20));
+  const v = e.k === 'N' ? 'bike' : S.nav.v, E = streets.ends(net, { ...S.opts, vehicle: v }, t), bad = [t.P[0], t.P[t.P.length - 1]].filter((p, i) => !E[i]); if (!P.isConnected) return;
+  add(!bad.length ? 'Both ends connect, so routes can use it.' : bad.length > 1 ? 'Neither end reaches a road or trail on the map, so routes may not use it. Draw it again with each end touching one.' : 'One end connects. The circled end stops short of any road or trail on the map, so routes can only get on or off where your trail meets one.'); if (bad.length) setSrc('spot', bad.map(p => point(p)));
 }
 const WHY = { gate: ['Locked gate', 'a locked gate'], wash: ['Washed out', 'a washout'], tight: ['Too tight', 'a spot too tight to fit'], sign: ['Private or no entry', 'a no-entry sign'], gone: ['Trail ends', 'the end of the trail'] };
 const day = t => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
@@ -361,6 +368,7 @@ function onGps(g) {
     const l = draw.P[draw.P.length - 1], t = Date.now(); if (l && dist(l, p) > 150 && t - (draw.t || 0) > 15000) { if (draw.P.length > 1) draw.parts.push(draw.P); draw.P = [p]; draw.t = t; paintDraw(); toast('GPS cut out for a bit, so this carries on as a new piece.'); }   // never a straight line across what we didn't see
     else if (!l || dist(l, p) > 8) { draw.P.push(p); draw.t = t; paintDraw(); }
   }
+  if ((going || roam) && (p[0] < BOX[0] || p[0] > BOX[2] || p[1] < BOX[1] || p[1] > BOX[3])) { const g = going || roam; if (!g.edge) { g.edge = 1; const t = 'You’ve left the mapped area. Nothing past here is on the map, so go back the way you came.'; say(t); toast(t); } }
   mark(p, c.accuracy); burn(p, c.accuracy); if (going) progress(c.speed > 0 ? c.speed : 0); else if (roam) roaming(); live();
 }
 async function gpsTap() {
@@ -562,6 +570,8 @@ function navSheet(keep) {
   if (S.nav.way === 'dirt' && w.L - f.quick.L > 8000 && w.L > f.quick.L * 1.3) notes.push(`This goes the long way around: ${mi(w.L - f.quick.L)} farther, to skip ${mi(f.quick.paved - w.paved)} of pavement.`);
   if (S.nav.way === 'dirt' && t < 80) notes.push(`It’s ${t}% dirt. That’s as much as I can find without going far out of the way.`);
   if (f.v === 'bike') { const n = gasNote(there * 2, 'there and back'); if (S.gas.left !== null && n.length && n[0].startsWith('<b>') && there * 1.15 < S.gas.left) n[0] = `<b>You have the gas to get there, but not to get back.</b> It takes about ${pct(there * 2)} of a tank there and back, and you have about ${pct(S.gas.left)}.`; notes.push(...n); }
+  if (w.own > 30) notes.unshift(`Uses your own trail${w.mine[0] === 'My trail' ? '' : `, ${esc(list(w.mine))},`} for ${feet(w.own)}.`);
+  if (f.v === 'bike' && w.busy > 80) notes.push(`${feet(w.busy)} is on a busy road. I couldn’t find a way around it.`);
   if (w.land.P > 30) notes.push(`${mi(w.land.P)} crosses private land, away from houses, farms and businesses as far as the map shows. Turn around if it’s gated or posted. <button class="lnk" data-a="navpriv">Stay off private land</button>`); else if (!S.nav.priv) notes.push('Staying off private land. <button class="lnk" data-a="navpriv">Allow it</button>');
   if (w.land.S > 30) notes.push(`${mi(w.land.S)} is on state trust land (permit needed).`);
   if (f.v !== 'truck' && w.paved > 300) notes.push(`${mi(w.paved)} is paved, ${mi(w.long)} at the most in a row, and it isn’t street legal there without a plate.`);
@@ -656,7 +666,7 @@ function nameDraw() {
 function saveDraw() {
   const L = [...draw.parts, draw.P].map(P => P.map(p => [+p[0].toFixed(5), +p[1].toFixed(5)]).filter((p, i, a) => !i || p[0] !== a[i - 1][0] || p[1] !== a[i - 1][1])).filter(P => P.length > 1);
   if (!L.length) return toast('Those points are all in the same spot.');
-  const name = $('#dn').value.trim() || 'My trail', T = L.map((P, i) => ({ id: 'm' + (Date.now() + i).toString(36), name: L.length > 1 ? `${name}, part ${i + 1}` : name, kind: draw.kind, d: +draw.d, P })), t = T[0]; S.mine.unshift(...T); delete S.hide.Y; save(); stopDraw(); rebuild(); mode = ''; toast('Trail saved. The ride picker can use it now.'); showTrail(net.edges.find(e => e.id === t.id).i);
+  const name = $('#dn').value.trim() || 'My trail', T = L.map((P, i) => ({ id: 'm' + (Date.now() + i).toString(36), name: L.length > 1 ? `${name}, part ${i + 1}` : name, kind: draw.kind, d: +draw.d, P })), t = T[0]; S.mine.unshift(...T); delete S.hide.Y; save(); stopDraw(); rebuild(); mode = ''; toast('Trail saved.'); showTrail(net.edges.find(e => e.id === t.id).i);
 }
 
 /* ---------- saved, layers ---------- */
