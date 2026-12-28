@@ -428,6 +428,18 @@ export class Streets {
     let dirt = all.find(w => share(w) >= .8); if (!dirt) { dirt = all[0]; for (const w of all.slice(1)) if (dirt.paved - w.paved > 320 && w.minutes - dirt.minutes < 6 * miles(dirt.paved - w.paved) + 2) dirt = w; }
     return { dirt, quick };
   }
+  // For each loose end of a drawn trail: the closest road or trail within 500 m that this vehicle can use, unless a highway is in between.
+  // Returns [{ j: 0 start or 1 end, d, q: the spot to join, road, name }]; no q means nothing is close enough.
+  gaps(net, o, t) {
+    const hw = /motorway|trunk|link/, any = { ...o, state: true, priv: true, diff: 3 };
+    return this.ends(net, o, t).flatMap((ok, j) => {
+      if (ok) return []; const p = j ? t.P[t.P.length - 1] : t.P[0], b = { j, d: 500 }, far = e => { const q = e.P[0], pad = e.L / KX + .006; return Math.abs(q[0] - p[0]) > pad || Math.abs(q[1] - p[1]) > pad; };
+      for (const e of net.edges) { if (e.id === t.id || e.k === 'F' || e.k === 'R' || e.yard || !usable(e, e.src === 'Y' ? { ...any, diff: 4 } : any) || far(e)) continue; const c = onLine(e.P, p); if (c.d < b.d) Object.assign(b, { d: c.d, q: c.x, road: false, name: e.n }); }
+      for (const e of this.edges) { if (hw.test(e.h) || far(e)) continue; const c = onLine(e.P, p); if (c.d < b.d) Object.assign(b, { d: c.d, q: c.x, road: true, name: '' }); }
+      if (b.q) { b.q = [+b.q[0].toFixed(5), +b.q[1].toFixed(5)]; const seg = [p, b.q]; if (this.edges.some(e => (e.h === 'motorway' || e.h === 'trunk') && !far(e) && weld(seg, [e], () => true, 0, [0, 0]).at.length)) delete b.q; }
+      return [b];
+    });
+  }
   // Does each end of a drawn trail reach a road or trail this vehicle can use? Returns [start, end].
   ends(net, o, t) {
     const g = this.build(net, { ...o, nav: true, state: true, priv: true });
