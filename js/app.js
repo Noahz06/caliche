@@ -1,10 +1,10 @@
 import * as ML from '../vendor/maplibre-gl.mjs';
-import { Network, Streets, MOODS, choices, netForks, wholeTrail, detour, ranks, onLine, part, PACE, paceOf, learnPace, setPace, dist, lineLen, miles, BOX } from './graph.js';
+import { Network, Streets, MOODS, choices, netForks, wholeTrail, detour, ranks, onLine, part, timeline, PACE, paceOf, learnPace, setPace, dist, lineLen, miles, BOX } from './graph.js';
 
 const $ = s => document.querySelector(s), esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const KEY = 'caliche.v1';
-const DEF = { opts: { vehicle: 'truck', minutes: 120, diff: 2, mood: 'explore', far: 'near', fresh: true, priv: false, state: false, paved: true, tight: false }, mine: [], over: {}, ridden: {}, rides: [], taste: { n: 0, curve: 0, hill: 0, view: 0, hard: 0 }, like: {}, pace: {}, blocks: [], mute: false, base: 'sat', hide: {}, land: false };
-let S; try { S = { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; S.opts = { ...DEF.opts, ...S.opts }; S.taste = { ...DEF.taste, ...S.taste }; delete S.opts.start; S.opts.center = false; } catch { S = structuredClone(DEF); }
+const DEF = { opts: { vehicle: 'truck', minutes: 120, diff: 2, mood: 'explore', far: 'near', fresh: true, priv: false, state: false, paved: true, tight: false }, mine: [], over: {}, ridden: {}, rides: [], taste: { n: 0, curve: 0, hill: 0, view: 0, hard: 0 }, like: {}, pace: {}, blocks: [], gas: { left: null, k: 1, since: null, mi: 0, n: 0, low: 0 }, nav: { v: 'bike', way: 'dirt', priv: true }, mute: false, base: 'sat', hide: {}, land: false };
+let S; try { S = { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; S.opts = { ...DEF.opts, ...S.opts }; S.taste = { ...DEF.taste, ...S.taste }; S.gas = { ...DEF.gas, ...S.gas }; S.nav = { ...DEF.nav, ...S.nav }; delete S.opts.start; S.opts.center = false; } catch { S = structuredClone(DEF); }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { toast('Your phone would not save that. Storage may be full.'); } };
 
 // Before version 10 a tap could mark trails as ridden. Those marks are cleared once, and only GPS adds new ones.
@@ -34,16 +34,16 @@ const ridden = e => S.ridden[e.key] || e.was?.some(k => S.ridden[k]);
 const mi = m => { const v = miles(m); return (v < 10 ? v.toFixed(1) : Math.round(v)) + ' mi'; };
 const dur = m => { m = Math.round(m / 5) * 5; const h = Math.floor(m / 60), r = m % 60; return (h ? h + ' h' : '') + (h && r ? ' ' : '') + (r || !h ? r + ' min' : ''); };
 
-let streets = null, net, data, map, ride = null, picks = [], origin = null, lastFrom = null, lastPlace = '', rate = null, out = null, sel = null, gps = null, follow = false, going = null, draw = null, watch = null, wake = null, puck = null, mode = '';
+let streets = null, net, data, map, ride = null, picks = [], origin = null, lastFrom = null, lastPlace = '', rate = null, out = null, sel = null, gps = null, follow = false, going = null, roam = null, dest = null, draw = null, watch = null, wake = null, puck = null, mode = '';
 
 let tt; function toast(t) { const e = $('#toast'); e.textContent = t; e.hidden = false; clearTimeout(tt); tt = setTimeout(() => e.hidden = true, 3600); }
-function open(html, m) { if (m !== 'place') setSrc('spot', []); mode = m; $('#sheet').classList.toggle('tall', m === 'ride'); $('#sheet').classList.toggle('res', m === 'result'); $('#sheet').classList.toggle('live', m === 'live'); $('#body').innerHTML = html; $('#sheet').hidden = false; $('#sheet').scrollTop = 0; }
+function open(html, m) { if (m !== 'place' && m !== 'nav') setSrc('spot', []); mode = m; $('#sheet').classList.toggle('tall', m === 'ride'); $('#sheet').classList.toggle('res', m === 'result'); $('#sheet').classList.toggle('live', m === 'live'); $('#body').innerHTML = html; $('#sheet').hidden = false; $('#sheet').scrollTop = 0; }
 function close() {
   if (mode === 'live') { if (draw) { if (!draw.P.length && !draw.parts.length) draw = null; else return nameDraw(); } else { waiting = null; drop(); liveAt = 0; clearRide(); } }
   if (mode === 'draw' && draw) { if (draw.P.length + draw.parts.length > 1 && !confirm('Throw away this trail?')) return; stopDraw(); }
   if (mode === 'trail') { sel = null; setSrc('sel', []); }
-  if (mode === 'place') setSrc('spot', []);
-  if ((mode === 'result' || mode === 'rate') && !going) clearRide();
+  if (mode === 'place' || mode === 'nav') setSrc('spot', []);
+  if ((mode === 'result' || mode === 'rate' || mode === 'nav') && !going) clearRide();
   $('#sheet').hidden = true; mode = '';
 }
 const fc = f => ({ type: 'FeatureCollection', features: f }), line = (c, p = {}) => ({ type: 'Feature', properties: p, geometry: { type: 'LineString', coordinates: c } }), point = (c, p = {}) => ({ type: 'Feature', properties: p, geometry: { type: 'Point', coordinates: c } });
@@ -141,13 +141,20 @@ function search() {
   const L = [...got.values()].sort((a, b) => rank(a.n) - rank(b.n) || (b.L || 0) - (a.L || 0)).slice(0, 9);
   H.innerHTML = L.length ? L.map((x, i) => `<button data-h="${i}">${esc(x.n)}<small>${x.p ? x.k : mi(x.L)}</small></button>`).join('') : '<p>Nothing by that name. Most trails out here have no name, so try a nearby peak or town.</p>';
   H.hidden = false;
-  H.onclick = ev => { const b = ev.target.closest('[data-h]'); if (!b) return; const x = L[b.dataset.h]; H.hidden = true; $('#q').blur(); if (x.p) { follow = false; gpsBtn(); if (x.i >= 0) return showPlace(x.i, true); map.flyTo({ center: x.p, zoom: 13.5, duration: 900 }); } else showTrail(x.i, true); };
+  H.onclick = ev => { const b = ev.target.closest('[data-h]'); if (!b) return; const x = L[b.dataset.h]; H.hidden = true; $('#q').blur(); if (x.p) { follow = false; gpsBtn(); if (x.i >= 0) return showPlace(x.i, true); showSpot(x.p, x.n, x.k); map.flyTo({ center: x.p, zoom: 13.5, duration: 900, padding: { bottom: 160 } }); } else showTrail(x.i, true); };
+}
+
+/* ---------- a spot you tapped ---------- */
+function showSpot(p, name, kind) {
+  if (mode === 'result' || mode === 'nav') clearRide(); if (sel !== null) { sel = null; setSrc('sel', []); }
+  dest = { p, name: name || 'the spot you picked' };
+  open(`<h2>${esc(name || 'Go here?')}</h2><p class="soft">${name ? esc(kind) + '.' : `Near ${esc(near(p))}.`}</p><div class="act"><button class="btn pri" data-a="goto">Take me there</button><a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${p[1]},${p[0]}&dirflg=d">Apple Maps</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps?t=k&z=17&q=${p[1]},${p[0]}">Google satellite</a></div>`, 'place'); setSrc('spot', [point(p)]);
 }
 
 /* ---------- place sheet ---------- */
 const list = L => L.length > 1 ? L.slice(0, -1).join(', ') + ' and ' + L[L.length - 1] : L[0] || '';
 function showPlace(i, zoom) {
-  if (mode === 'result') clearRide(); if (sel !== null) { sel = null; setSrc('sel', []); }
+  if (mode === 'result' || mode === 'nav') clearRide(); if (sel !== null) { sel = null; setSrc('sel', []); }
   const [k, n, lon, lat, f = {}] = data.pts[i], p = [lon, lat], shut = 'MWJ'.includes(f.l || '-'), dug = 'mine dig open pit'.includes(k), say = [];
   // the closest trail you could ride to it
   let b = null; if (!shut) for (const e of net.edges) { if (e.gone || e.c || !'TGN'.includes(e.k)) continue; const q = e.P[0], pad = e.L / 94100 + (b ? b.d / 94100 : .2); if (Math.abs(q[0] - lon) > pad || Math.abs(q[1] - lat) > pad) continue; const d = closest(e.P, lengths(e.P), p, 0, Infinity).d; if (!b || d < b.d) b = { d, e }; }
@@ -158,14 +165,14 @@ function showPlace(i, zoom) {
   const warn = [shut ? CLOSED[f.l] : f.l === 'X' ? 'Inside a wilderness area. You can walk in, but no motors.' : f.l === 'P' ? 'On private land.' : f.l === 'S' ? 'On state trust land, which needs a recreation permit.' : '', dug ? (k === 'pit' ? 'Watch for open holes.' : 'Stay out of the tunnels and shafts. They cave in, and the air can be bad.') : k === 'cave' ? 'Leave everything where it is. Old sites and bones are protected by law.' : ''].filter(Boolean).join(' ');
   open(`<h2>${esc(n)}</h2><p class="soft">${{ peak: 'Peak', cave: 'Cave', mine: 'Old mine', dig: 'Prospect, dug to look for ore', open: 'From an old topo map', pit: 'From an old topo map' }[k]}</p>
     ${f.t ? `<p>${esc(f.t)} <a class="lnk" target="_blank" rel="noopener" href="${esc(f.u)}">${esc(f.s)}</a></p>` : ''}${say.length ? `<p>${say.join(' ')}</p>` : ''}${warn ? `<div class="note${shut ? ' red' : ''}">${warn}</div>` : ''}
-    <div class="act">${!shut && b && b.d < 5000 ? `<button class="btn" data-a="nearplace" data-v="${i}">Find a ride near here</button>` : ''}${shut ? '' : `<a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${lat},${lon}&dirflg=d">Directions</a>`}<a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps?t=k&z=17&q=${lat},${lon}">Google satellite</a></div>
-    ${f.a ? '<p class="soft" style="margin-top:14px">From USGS mine records. The spot can be off by a few hundred yards.</p>' : ''}`, 'place');
+    <div class="act">${!shut && b && b.d < 2500 ? '<button class="btn pri" data-a="goto">Take me there</button>' : ''}${!shut && b && b.d < 5000 ? `<button class="btn" data-a="nearplace" data-v="${i}">Find a ride near here</button>` : ''}${shut ? '' : `<a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${lat},${lon}&dirflg=d">Apple Maps</a>`}<a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps?t=k&z=17&q=${lat},${lon}">Google satellite</a></div>
+    ${f.a ? '<p class="soft" style="margin-top:14px">From USGS mine records. The spot can be off by a few hundred yards.</p>' : ''}`, 'place'); dest = { p, name: n };
   setSrc('spot', [point(p)]); if (zoom) fit([[lon - .006, lat - .006], [lon + .006, lat + .006]], 14.5);
 }
 
 /* ---------- trail sheet ---------- */
-function showTrail(i, zoom) {
-  if (mode === 'result') clearRide();
+function showTrail(i, zoom, at) {
+  if (mode === 'result' || mode === 'nav') clearRide();
   sel = i; const ids = wholeTrail(net, i), E = net.edges, e = E[i], L = ids.reduce((s, j) => s + E[j].L, 0), z = cls(e), mid = e.P[e.P.length >> 1];
   setSrc('sel', ids.map(j => line(E[j].P)));
   const wl = [0, 0, 0, 0, 0]; for (const j of ids) wl[E[j].w] += E[j].L; const wide = e.c ? 0 : wl[4] > L * .5 ? 4 : !'TN'.includes(e.k) || wl[0] > L * .6 ? 0 : wl[1] > L * .3 ? 1 : wl[3] > wl[2] ? 3 : 2;   // judge by its tightest real stretch
@@ -176,9 +183,9 @@ function showTrail(i, zoom) {
   open(`<h2>${esc(e.n || (e.src === 'S' ? 'Unmapped track' : e.k === 'F' ? 'Unnamed foot trail' : 'Unnamed trail'))}</h2>
     <p class="soft">Near ${esc(near(mid))}. ${esc(who)}${who && e.guess ? ' (my guess)' : ''}${who ? '.' : ''}${wide ? ' It ' + WIDE[wide] + '.' : ''}</p>
     <div class="nums"><div><b>${mi(L)}</b>long</div>${e.k === 'F' || e.c ? '' : `<div><b>${DIFF[e.d]}</b>${S.over[e.key]?.d ? 'you rated it' : 'estimated'}</div>`}</div>${note}${B.map(b => `<div class="note red">You marked ${WHY[b.why][1]} here on ${day(b.t)}. <button class="lnk" data-a="unblock" data-id="${b.id}">It’s open now</button></div>`).join('')}
-    ${e.c ? '' : `<div class="act">${e.k === 'F' ? '' : `<button class="btn" data-a="here">Find a ride here</button>${rid ? '<button class="btn" data-a="ridden">I haven’t ridden this</button>' : ''}`}<button class="btn" data-a="edit">Fix this trail</button></div>`}
-    <div class="act"><a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${mid[1]},${mid[0]}&dirflg=d">Directions</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps?t=k&z=17&q=${mid[1]},${mid[0]}">Google satellite</a></div>
-    <p class="soft" style="margin-top:14px">Source: ${SRC[e.src]}.</p>`, 'trail');
+    ${e.c ? '' : `<div class="act">${e.k === 'F' ? '' : `<button class="btn pri" data-a="goto">Take me there</button><button class="btn" data-a="here">Find a ride here</button>${rid ? '<button class="btn" data-a="ridden">I haven’t ridden this</button>' : ''}`}<button class="btn" data-a="edit">Fix this trail</button></div>`}
+    <div class="act"><a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${mid[1]},${mid[0]}&dirflg=d">Apple Maps</a><a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps?t=k&z=17&q=${mid[1]},${mid[0]}">Google satellite</a></div>
+    <p class="soft" style="margin-top:14px">Source: ${SRC[e.src]}.</p>`, 'trail'); if (!dest || at || sel !== dest.i) dest = { p: onLine(e.P, at || mid).x || mid, name: e.n || 'that trail', i };
   if (zoom) fit(ids.flatMap(j => E[j].P));
 }
 const WHY = { gate: ['Locked gate', 'a locked gate'], wash: ['Washed out', 'a washout'], tight: ['Too tight', 'a spot too tight to fit'], sign: ['Private or no entry', 'a no-entry sign'], gone: ['Trail ends', 'the end of the trail'] };
@@ -192,8 +199,8 @@ function block(why) {
   let p = null; const sure = g?.on && !g.lost; if (sure) { const P = part(g.P, g.at, g.at + 25); p = P[P.length - 1]; } p ||= gps.p;
   let b = null; for (const e of net.edges) { if (e.gone || e.c || e.k === 'R' || e.k === 'F') continue; const q = e.P[0], pad = e.L / 94100 + .002; if (Math.abs(q[0] - p[0]) > pad || Math.abs(q[1] - p[1]) > pad) continue; const c = onLine(e.P, p); if (c.d < (sure ? 12 : 60) && (!b || c.d < b.d)) b = c; }
   if (!b) return toast(g?.on ? 'That spot is a road or isn’t on the trail map, so I can’t mark it. Tap Way out for another way.' : 'You’re not on a trail I know, so there’s nothing to mark.');
-  p = b.x.map(x => +x.toFixed(5)); S.blocks.push({ id: 'b' + Date.now().toString(36), p, why, v: why === 'tight' ? g?.r?.vehicle || S.opts.vehicle : 'bike', t: Date.now() }); save(); rebuild(); $('#sheet').hidden = true; mode = '';
-  if (g?.out) { toast('Marked. Finding another way out…'); return wayOut(); } if (!g?.r || !g.on) return toast('Marked. Rides won’t go through there anymore.');
+  p = b.x.map(x => +x.toFixed(5)); S.blocks.push({ id: 'b' + Date.now().toString(36), p, why, v: why === 'tight' ? g?.v || roam?.v || S.opts.vehicle : 'bike', t: Date.now() }); save(); rebuild(); $('#sheet').hidden = true; mode = '';
+  if (g?.nav) return reroute('Marked.', 'Marked, but I can’t find another way there. Go back the way you came, or tap Way out.'); if (g?.out) { toast('Marked. Finding another way out…'); return wayOut(); } if (!g?.r || !g.on) return toast('Marked. Rides won’t go through there anymore.');
   around(p);
 }
 // Rejoin the ride past the blockage, or go back to where it started. Skipping part of the ride costs something, but less than the time it takes to ride it.
@@ -294,6 +301,7 @@ function detail(keepView) {
   const hit = r.id && S.blocks.find(b => (b.v === 'bike' || b.v === r.vehicle) && onLine(r.P, b.p).d < 15); if (hit) notes.push(`You marked ${WHY[hit.why][1]} on this ride on ${day(hit.t)}.`);
   if (r.from === null) notes.push('No good road goes to this start, so you’d be off-road before the ride begins. Nothing else fit.');
   if (r.by) notes.push(r.by[1] < 60 ? `Goes right by ${esc(r.by[0])}.` : `Gets within ${feet(r.by[1])} of ${esc(r.by[0])}.`);
+  if (r.vehicle === 'bike') notes.push(...gasNote(fuel(r.length, r.minutes, r.climb || 0) + (W ? fuel(W.there.L, W.there.minutes) + fuel(W.home.L, W.home.minutes) : 0), W ? 'door to door' : 'for the ride itself'));
   if (r.private > 30) notes.push(`${mi(r.private)} crosses private land.`);
   if (r.state > 30) notes.push(`${mi(r.state)} is on state trust land (permit needed).`);
   if (r.dim > 400) notes.push(`${mi(r.dim)} of it doesn’t show up in the aerial photos, so it may be faint or gone.`);
@@ -347,12 +355,12 @@ function onGps(g) {
   document.body.classList.add('located'); puck.setLngLat(p); puck.getElement().classList.toggle('dir', gps.head !== null); puck.setRotation(gps.head || 0);
   const R = [], n = 40; for (let i = 0; i <= n; i++) R.push([p[0] + c.accuracy / 94100 * Math.cos(i / n * 6.2832), p[1] + c.accuracy / 110900 * Math.sin(i / n * 6.2832)]);
   setSrc('acc', c.accuracy > 15 ? [{ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [R] } }] : []);
-  if (follow) map.easeTo({ center: p, bearing: going && gps.head !== null ? gps.head : map.getBearing(), duration: 700, ...(going && Date.now() - going.t0 < 5000 ? { zoom: Math.max(map.getZoom(), 15) } : {}) });
+  if (follow) map.easeTo({ center: p, bearing: (going || roam) && gps.head !== null ? gps.head : map.getBearing(), duration: 700, ...(going && Date.now() - going.t0 < 5000 ? { zoom: Math.max(map.getZoom(), 15) } : {}) });
   if (draw?.rec && c.accuracy < 60) {
     const l = draw.P[draw.P.length - 1], t = Date.now(); if (l && dist(l, p) > 150 && t - (draw.t || 0) > 15000) { if (draw.P.length > 1) draw.parts.push(draw.P); draw.P = [p]; draw.t = t; paintDraw(); toast('GPS cut out for a bit, so this carries on as a new piece.'); }   // never a straight line across what we didn't see
     else if (!l || dist(l, p) > 8) { draw.P.push(p); draw.t = t; paintDraw(); }
   }
-  mark(p, c.accuracy); if (going) progress(c.speed > 0 ? c.speed : 0); live();
+  mark(p, c.accuracy); burn(p, c.accuracy); if (going) progress(c.speed > 0 ? c.speed : 0); else if (roam) roaming(); live();
 }
 async function gpsTap() {
   if (follow) { follow = false; gpsBtn(); return; }
@@ -360,7 +368,7 @@ async function gpsTap() {
 }
 async function awake(on) { try { if (on && 'wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); else if (!on) { wake?.release(); wake = null; } } catch { } }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) return live(true); if (!going && !draw?.rec) return; awake(true);
+  if (document.hidden) return live(true); if (!going && !roam && !draw?.rec) return; awake(true);
   if (watch !== null && gps && Date.now() - gps.t > 8000) { navigator.geolocation.clearWatch(watch); watch = null; locate().catch(() => { }); }   // GPS can stay dead after the phone was locked
 });
 addEventListener('pagehide', () => live(true));
@@ -370,11 +378,12 @@ addEventListener('pagehide', () => live(true));
 const LIVE = 'caliche.live', LIVE_P = 'caliche.live.path'; let liveAt = 0;
 const drop = () => { try { localStorage.removeItem(LIVE); localStorage.removeItem(LIVE_P); } catch { } };
 function liveKeep() {
+  if (going.nav) { try { going.nav.back ? drop() : localStorage.setItem(LIVE_P, JSON.stringify({ nav: { p: going.nav.p, name: going.nav.name }, v: going.v })); } catch { } return; }   // only where you were going, never where you set off from
   const g = going, { path, score, way, less, fit, bad, wide, rank, drive, fresh, state1, asked, saving, ...r } = g.r || {};
   try { localStorage.setItem(LIVE_P, JSON.stringify({ P: g.P.slice(g.i0, g.i1 + 1), r: g.r ? r : null, min: g.legs[1], out: g.out || '' })); } catch { }
 }
 function live(now) {
-  const t = Date.now(), d = draw && draw.P.length + draw.parts.length > 1; if (!going && !d) { if (now && liveAt && !waiting) { drop(); liveAt = 0; } return; } if (!now && t - liveAt < 4000) return; liveAt = t;
+  const t = Date.now(), d = draw && draw.P.length + draw.parts.length > 1; if (!going && !d) { if (now && liveAt && !waiting) { drop(); liveAt = 0; } return; } if (going?.nav?.back) return; if (!now && t - liveAt < 4000) return; liveAt = t;
   const g = going, q = P => P.map(p => [+p[0].toFixed(5), +p[1].toFixed(5)]);
   try { localStorage.setItem(LIVE, JSON.stringify(g ? { t, ride: { at: Math.max(0, Math.min(g.cum[g.i1], g.at) - g.a), done: g.done, fresh, t0: g.t0 } } : { t, draw: { P: q(draw.P), parts: draw.parts.map(q), rec: draw.rec } })); } catch { }
 }
@@ -383,6 +392,8 @@ function offerLive() {
   if (d.draw) {
     draw = { P: d.draw.P, parts: d.draw.parts || [], rec: false, was: d.draw.rec }; const L = [...draw.parts, draw.P].reduce((s, P) => s + lineLen(P), 0);
     open(`<h2>${draw.was ? 'You were recording a trail' : 'You were drawing a trail'}</h2><p>${mi(L)} so far, saved ${h < 20 ? 'at ' + clock(d.t) : 'on ' + day(d.t)}.</p><div class="act"><button class="btn pri" data-a="resume">${draw.was ? 'Keep recording' : 'Keep drawing'}</button><button class="btn" data-a="enough">Save what I have</button><button class="btn bad" data-a="scrap">Throw it away</button></div>`, 'live'); paintDraw(); const A = [...draw.parts, draw.P].flat(); if (A.length) fit(A);
+  } else if (d.ride && w?.nav && h < 18) {
+    waiting = w; open(`<h2>You were heading to ${esc(w.nav.name)}</h2><p>The app closed at ${clock(d.t)}.</p><div class="act"><button class="btn pri" data-a="resume">Keep going</button><button class="btn" data-a="enough">I’m done</button></div>`, 'live');
   } else if (d.ride && w?.P?.length > 1 && h < 18) {
     waiting = { ...w, ...d.ride }; setSrc('ride', [line(w.P, { leg: w.out ? 1 : 0 })]);
     open(`<h2>${w.out ? 'You were heading out' : 'You were on a ride'}</h2><p>${w.r && !w.out ? esc(rideName({ ...w.r, P: w.r.P || w.P })) + '. ' : ''}The app closed at ${clock(d.t)}, ${mi(Math.max(0, lineLen(w.P) - d.ride.at))} from the end.</p><div class="act"><button class="btn pri" data-a="resume">Pick it back up</button><button class="btn" data-a="enough">End the ride</button></div>`, 'live'); fit(w.P);
@@ -391,7 +402,7 @@ function offerLive() {
 let waiting = null;
 async function resume() {
   if (draw) { const was = draw.was; if (!was) { drawSheet(); drawTools(); return; } try { await locate(); } catch (e) { return toast(e.message); } Object.assign(draw, { rec: true, t: 0 }); drawTools(); follow = true; gpsBtn(); awake(true); drawSheet(); map.easeTo({ center: gps.p, zoom: 15.5 }); return; }
-  const w = waiting; waiting = null; if (!w) return; ride = w.r; fresh = w.fresh || 0; begin({ P: w.P, r: w.r, turns: netForks(net, w.P), i0: 0, i1: w.P.length - 1, legs: [0, w.min, 0], done: w.done || 0, at: w.at || 0, t0: w.t0, out: w.out || undefined }, 'Picking up where you left off.');
+  const w = waiting; if (!w) return; if (w.nav) { if (!await findMe()) return; waiting = null; S.nav.v = w.v; dest = w.nav; drop(); liveAt = 0; mode = ''; return goTo(true); } waiting = null; ride = w.r; fresh = w.fresh || 0; begin({ P: w.P, r: w.r, turns: netForks(net, w.P), i0: 0, i1: w.P.length - 1, legs: [0, w.min, 0], done: w.done || 0, at: w.at || 0, t0: w.t0, out: w.out || undefined }, 'Picking up where you left off.');
 }
 function enough() {
   if (draw) return nameDraw(); const w = waiting; waiting = null; drop(); liveAt = 0; if (!w?.r) { clearRide(); $('#sheet').hidden = true; mode = ''; return; }
@@ -399,7 +410,7 @@ function enough() {
 }
 
 /* ---------- marking trails as you ride them ---------- */
-let cells = null, cover = new Map(), lastAt = null, lastHit = null, from = null, moved = 0, misses = 0, pend = new Set(), fresh = 0, saveT = null;
+let cells = null, cover = new Map(), lastAt = null, lastHit = null, from = null, moved = 0, misses = 0, pend = new Set(), fresh = 0, saveT = null, grade = 0;
 const cell = p => Math.floor(p[0] * 94100 / 150) + ',' + Math.floor(p[1] * 110900 / 150);
 function buildCells() {
   cells = new Map(); for (const e of net.edges) if (!e.gone) for (let k = 1; k < e.P.length; k++) { const a = e.P[k - 1], b = e.P[k], n = Math.ceil(dist(a, b) / 75); let was = ''; for (let j = 0; j <= n; j++) { const c = cell([a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n]); if (c === was) continue; was = c; cells.has(c) ? cells.get(c).push([e.i, k]) : cells.set(c, [[e.i, k]]); } }
@@ -407,7 +418,7 @@ function buildCells() {
 // Counts a trail as ridden once you have moved along at least 60% of it. Needs a decent fix, and travel in line with the trail, so crossing one doesn't count.
 // Nothing counts unless you've got 100 m away from where you were in the last minute and a half, so a drifting signal while parked can't mark one.
 const unpend = () => { for (const i of pend) cover.delete(i); pend.clear(); };
-function miss(jump) { lastHit = null; if (jump || ++misses > 2) { from = null; moved = 0; unpend(); } }
+function miss(jump) { lastHit = null; grade = 0; if (jump || ++misses > 2) { from = null; moved = 0; unpend(); } }
 function mark(p, acc) {
   if (acc > 35) return; const a = lastAt, t = Date.now(); if (!a) { lastAt = { p, t }; return; }
   const d = dist(a.p, p); if (d < 7) return; lastAt = { p, t }; if (d > 200) { miss(true); return; } if (d / Math.max(.5, (t - a.t) / 1000) > 27 && t - a.t > 400) { miss(true); return; }
@@ -415,11 +426,11 @@ function mark(p, acc) {
   for (const dx of [-60, 0, 60]) for (const dy of [-60, 0, 60]) near.add(cell([p[0] + dx / 94100, p[1] + dy / 110900]));
   for (const c of near) for (const [i, k] of cells.get(c) || []) {
     const e = net.edges[i], u = e.P[k - 1], v = e.P[k], sx = (v[0] - u[0]) * 94100, sy = (v[1] - u[1]) * 110900, l = Math.hypot(sx, sy); if (!l) continue; if (Math.abs(sx * hx + sy * hy) / l < .8) continue;
-    const f = Math.max(0, Math.min(1, ((p[0] - u[0]) * 94100 * sx + (p[1] - u[1]) * 110900 * sy) / l / l)), q = dist(p, [u[0] + f * (v[0] - u[0]), u[1] + f * (v[1] - u[1])]); if (q < reach && (!b || q < b.q)) b = { q, i, k, f, l };
+    const f = Math.max(0, Math.min(1, ((p[0] - u[0]) * 94100 * sx + (p[1] - u[1]) * 110900 * sy) / l / l)), q = dist(p, [u[0] + f * (v[0] - u[0]), u[1] + f * (v[1] - u[1])]); if (q < reach && (!b || q < b.q)) b = { q, i, k, f, l, on: sx * hx + sy * hy > 0 };
   }
   if (!b) { miss(); return; } const e = net.edges[b.i]; if (e.k === 'R' || e.k === 'F' || e.c) { miss(); return; }
-  misses = 0; if (!from) from = { p, t }; else if (dist(from.p, p) >= 100) { from = { p, t }; moved = t; } else if (t - from.t > 9e4) { from = { p, t }; if (t - moved > 9e4) unpend(); }
-  const sec = (t - a.t) / 1000, real = t - moved < 9e4; if (going?.r && real && sec < 15) { learnPace(e, going.r.vehicle, d, sec); clearTimeout(saveT); saveT = setTimeout(save, 4000); }   // a gap over 15 s means you stopped
+  grade = (b.on ? e.up : e.dn) / Math.max(1, e.L0); misses = 0; if (!from) from = { p, t }; else if (dist(from.p, p) >= 100) { from = { p, t }; moved = t; } else if (t - from.t > 9e4) { from = { p, t }; if (t - moved > 9e4) unpend(); }
+  const sec = (t - a.t) / 1000, real = t - moved < 9e4; const v = going?.v || roam?.v; if (v && real && sec < 15) { learnPace(e, v, d, sec); clearTimeout(saveT); saveT = setTimeout(save, 4000); }   // a gap over 15 s means you stopped
   let at = b.f * b.l; for (let k = 1; k < b.k; k++) at += dist(e.P[k - 1], e.P[k]);
   const n = Math.max(1, Math.ceil(e.L / 40)), g = cover.get(b.i) || new Set(), x = Math.min(n - 1, Math.floor(at / 40)), y = lastHit?.i === b.i ? lastHit.x : x; for (let m = Math.min(x, y); m <= Math.max(x, y); m++) g.add(m); cover.set(b.i, g); lastHit = { i: b.i, x };
   if (g.size >= Math.ceil(n * .6) && !ridden(e)) pend.add(b.i);
@@ -436,7 +447,7 @@ const call = t => /^(left|right)$/i.test(t) ? 'turn ' + t.toLowerCase() : t.toLo
 /* ---------- following a ride ---------- */
 const lengths = P => { const c = [0]; for (let i = 1; i < P.length; i++) c.push(c[i - 1] + dist(P[i - 1], P[i])); return c; };
 function begin(g, hello) {
-  going = { cum: lengths(g.P), at: 0, t0: Date.now(), ...g }; going.a = going.cum[going.i0]; going.b = going.out ? Infinity : going.cum[going.i1]; liveKeep(); going.turns = g.turns.map(x => ({ t: x.t, at: going.cum[x.i] })).filter(x => x.at > 5); $('#sheet').hidden = true; mode = ''; document.body.classList.add('riding'); $('#nav').hidden = false; $('#find').hidden = true; $('#hits').hidden = true; voiceBtn(); awake(true); say(hello); progress(0); live(true);
+  roam = null; const v = g.v || g.r?.vehicle || S.opts.vehicle; going = { cum: lengths(g.P), at: 0, t0: Date.now(), mv: 0, pl: 0, ...g, v }; if (!going.tm) { const t = (a, b, m) => b > a ? timeline(net, g.P.slice(a, b + 1), v, m) : [0], z = g.P.length - 1, A = t(0, g.i0, g.legs[0]), B = t(g.i0, g.i1, g.legs[1]), C = t(g.i1, z, g.legs[2]), T = A.concat(B.slice(1).map(x => x + A[A.length - 1])); going.tm = T.concat(C.slice(1).map(x => x + T[T.length - 1])); } going.a = going.cum[going.i0]; going.b = going.out ? Infinity : going.cum[going.i1]; liveKeep(); going.turns = g.turns.map(x => ({ t: x.t, at: going.cum[x.i] })).filter(x => x.at > 5); if (!g.quiet) { $('#sheet').hidden = true; mode = ''; } gasAt = null; $('#bar').hidden = false; setSrc('spot', []); document.body.classList.add('riding'); $('#nav').hidden = false; $('#find').hidden = true; $('#hits').hidden = true; voiceBtn(); awake(true); if (hello) say(hello); progress(0); live(true); if (g.quiet) return;
   if (!follow) gpsTap(); else if (gps) map.easeTo({ center: gps.p, zoom: 15 });
 }
 function startRide() {
@@ -447,8 +458,8 @@ function startRide() {
   begin({ P, r, turns, i0: off, i1: off + r.P.length - 1, homeP: W?.home.P, homeT: W?.home.forks, legs: [W ? W.there.minutes : 0, r.minutes, W ? W.home.minutes : 0], done: 0 }, 'Ride started. I’ll call out the turns.');
 }
 function stopRide() {
-  const g = going, r = g.r; going = null; live(true); awake(false); try { speechSynthesis.cancel(); } catch { } document.body.classList.remove('riding'); $('#nav').hidden = true; $('#find').hidden = false; map.easeTo({ bearing: 0 }); if (saveT) save();
-  if (!r) { clearRide(); return; } ride = r; finish(g.done);
+  if (roam) return endRoam(); const g = going, r = g.r; going = null; $('#bar').hidden = true; live(true); awake(false); try { speechSynthesis.cancel(); } catch { } document.body.classList.remove('riding'); $('#nav').hidden = true; $('#find').hidden = false; map.easeTo({ bearing: 0 }); if (saveT) save();
+  if (g.nav) return there(g); if (!r) { clearRide(); return; } ride = r; finish(g.done);
 }
 // Rate a ride only if GPS saw you on a good part of it. Otherwise say plainly what was logged.
 function finish(done) {
@@ -459,7 +470,7 @@ function voiceBtn() { const b = $('#b-voice'); b.classList.toggle('mute', S.mute
 
 /* ---------- way out ---------- */
 async function wayOut() {
-  if (mode === 'draw') return toast('Finish or close your drawing first.'); if (!await findMe()) return; if (!await loadStreets()) return; const r = going?.r || null, o = { ...S.opts, vehicle: r?.vehicle || S.opts.vehicle }, w = streets.exit(net, o, gps.p), back = r && !(dist(gps.p, r.P[0]) < 150) ? streets.exit(net, o, gps.p, r.P[0]) : null;
+  if (mode === 'draw') return toast('Finish or close your drawing first.'); if (!await findMe()) return; if (!await loadStreets()) return; const r = going?.r || null, o = { ...S.opts, vehicle: going?.v || roam?.v || S.opts.vehicle }, w = streets.exit(net, o, gps.p), back = r && !(dist(gps.p, r.P[0]) < 150) ? streets.exit(net, o, gps.p, r.P[0]) : null;
   if (w?.on) return toast('You’re already on a paved road.'); if (!w) return toast('No way to a paved road on the map from here. Go back the way you came.');
   out = { w, back }; const sun = sunset(), left = (sun - Date.now()) / 6e4, notes = [];
   if (w.off > 60) notes.push(`You’re about ${feet(w.off)} from the nearest trail. Head there first.`); if (w.land.P > 30) notes.push(`It crosses ${mi(w.land.P)} of private land, so there may be a gate.`); if (w.tight) notes.push('Part of it looks tight for your vehicle, but nothing else connects.');
@@ -470,7 +481,7 @@ async function wayOut() {
 }
 function takeOut(k) {
   const w = out[k], g = going; setSrc('ride', [line(w.P, { leg: 1 })]);
-  begin({ P: w.P, r: g?.r || null, done: g?.done || 0, turns: w.forks, i0: 0, i1: w.P.length - 1, legs: [0, w.minutes, 0], out: k === 'w' ? 'to pavement' : 'to the ride’s start' }, `Heading out. ${spoken(w.L)} ${k === 'w' ? 'to pavement' : 'to the start'}.`);
+  begin({ P: w.P, v: g?.v || roam?.v, r: g?.r || null, done: g?.done || 0, turns: w.forks, i0: 0, i1: w.P.length - 1, legs: [0, w.minutes, 0], out: k === 'w' ? 'to pavement' : 'to the ride’s start' }, `Heading out. ${spoken(w.L)} ${k === 'w' ? 'to pavement' : 'to the start'}.`);
 }
 
 /* ---------- rating a ride ---------- */
@@ -499,26 +510,125 @@ function closest(P, cum, p, lo, hi) {
   return b;
 }
 function progress(speed) {
-  const g = going, tot = g.cum[g.cum.length - 1], now = Date.now(); let big = mi(tot), txt = 'Waiting for GPS…', sub = '', off = false, spin = null;
+  const g = going, tot = g.cum[g.cum.length - 1], now = Date.now(); let big = mi(tot), txt = 'Waiting for GPS…', sub = '', off = false, spin = null, done = false;
   if (gps) {
     // stay on the stretch we were on, so a route that doubles back does not jump ahead
     let c = closest(g.P, g.cum, gps.p, g.at - 300, g.at + 900); if (c.d > 80) { const all = closest(g.P, g.cum, gps.p, 0, tot); if (all.d < c.d - 40) c = all; }
     if (c.d < 80) {
+      const step = c.at - g.at, sec = (now - (g.tl || 0)) / 1000; if (g.on && step > 0 && step < 250 && sec < 15 && step > .7 * sec) { g.mv += sec / 60; g.pl += clockAt(g, c.at) - clockAt(g, g.at); } g.tl = now; g.gone = 0; if (g.rn && now - g.re > 40000) g.rn = 0;   // moving time against the time I guessed for the same stretch
       const s = g.out ? 1 : c.at < g.a ? 0 : c.at > g.b ? 2 : 1, end = [g.a, Math.min(g.b, tot), tot][s], home = tot - c.at < 60 && (c.at > tot / 2);
       if (s === 1 && !g.out && c.at > g.at && g.on) g.done = Math.min(g.r.length, g.done + Math.min(200, c.at - Math.max(g.at, g.a))); if (g.on && g.leg === 0 && s === 1) say('You’re at the trail.'); if (g.lost > 2) say('Back on the route.'); g.at = c.at; g.on = true; g.leg = s; g.lost = 0;
       const next = g.turns.find(x => x.at > c.at + 4), d = next ? next.at - c.at : Infinity, left = mi(end - c.at) + ' ' + (g.out || (s === 0 ? 'to the trail' : s === 2 ? 'to get back' : 'left'));
-      if (home) { big = 'Done'; txt = g.out ? 'You made it out.' : 'You made it back.'; if (!g.end) { g.end = 1; say(txt); } }
+      if (home) { done = true; big = 'Done'; txt = g.nav ? 'You’re there.' : g.out ? 'You made it out.' : 'You made it back.'; if (!g.end) { g.end = 1; say(txt); } }
       else if (d < 800) {
-        big = feet(d); spin = SPIN[next.t] ?? 0; const then = g.turns.find(x => x.at > next.at + 4 && x.at - next.at < 70); txt = next.t + (then ? ', then ' + then.t.toLowerCase() : ''); sub = left;
+        big = feet(d); spin = SPIN[next.t] ?? 0; const then = g.turns.find(x => x.at > next.at + 4 && x.at - next.at < 70); txt = next.t + (then ? ', then ' + then.t.toLowerCase() : ''); sub = g.nav ? '' : left;
         // called about 8 seconds ahead, and again at the fork if the first call was well before it
         const far = Math.max(75, speed * 8), close = Math.max(22, speed * 2.5); if (!next.said && d < far) { next.said = d; say((d < 40 ? '' : `In ${spoken(d)}, `) + call(next.t) + (then ? ', then ' + call(then.t) : '')); } else if (next.said > close + 35 && !next.now && d < close) { next.now = 1; say(call(next.t) + ' now'); }
-      } else { big = left.split(' ').slice(0, 2).join(' '); txt = left.split(' ').slice(2).join(' '); sub = next ? 'Next turn in ' + mi(d) : ''; }
-      const frac = (a, b, m) => b > a ? m * Math.max(0, Math.min(1, (b - Math.max(a, c.at)) / (b - a))) : 0, mins = g.out ? frac(0, tot, g.legs[1]) : frac(0, g.a, g.legs[0]) + frac(g.a, g.b, g.legs[1]) + frac(g.b, tot, g.legs[2]), sun = sunset(), late = now < sun && now + mins * 6e4 > sun - 9e5 && !home;
+      } else if (g.nav) { big = next ? mi(d) : 'Straight'; txt = next ? 'to the next turn' : 'to the end'; sub = next ? next.t : ''; }   // the bar below already has what's left
+      else { big = left.split(' ').slice(0, 2).join(' '); txt = left.split(' ').slice(2).join(' '); sub = next ? 'Next turn in ' + mi(d) : ''; }
+      const mins = timeLeft(g), sun = sunset(), late = now < sun && now + mins * 6e4 > sun - 9e5 && !home;
       if (late) { sub += (sub ? '. ' : '') + `Sunset ${clock(sun)}`; if (!g.dark) { g.dark = 1; g.darkAt = now; } if (!g.told && now - g.darkAt > 4000) { g.told = 1; say(`Heads up. Sunset is at ${clock(sun)}, and you have about ${dur(Math.max(5, mins))} to go. Tap way out if you want to head back.`); } }
-    } else { off = !!g.on; g.lost = (g.lost || 0) + 1; big = feet(c.d); txt = g.on ? 'off the route' : 'to the route'; if (g.on && g.lost === 3) say('You’re off the route.'); }
+    } else { off = !!g.on; g.lost = (g.lost || 0) + 1; big = feet(c.d); txt = g.on ? 'off the route' : 'to the route'; if (g.on && g.lost === 3 && !g.nav) say('You’re off the route.'); if (g.nav && !g.busy) { g.gone ||= now; if (now - g.gone > (g.on ? 6000 : 20000) && speed > 1.5 && now - (g.re || 0) > Math.min(12e4, 15000 * 2 ** (g.rn || 0))) reroute(g.rn > 1 ? '' : 'New way.'); } }
   }
-  const N = $('#nav'); N.classList.toggle('off', off); N.classList.toggle('turn', spin !== null); $('#n-arrow').style.transform = `rotate(${spin || 0}deg)`; $('#n-big').textContent = big; $('#n-txt').textContent = txt; $('#n-sub').textContent = sub;
+  const N = $('#nav'); N.classList.toggle('off', off); N.classList.toggle('turn', spin !== null); $('#n-arrow').style.transform = `rotate(${spin || 0}deg)`; $('#n-big').textContent = big; $('#n-txt').textContent = txt; $('#n-sub').textContent = sub; bar(timeLeft(g), tot - g.at, done);
+  if (g.v === 'bike' && S.gas.left !== null && !done) {   // enough to finish? Heading somewhere, it's enough to ride back that counts, since that runs out first
+    const back = g.nav && !g.nav.back, far = g.at + (g.nav?.rode || 0), need = back ? fuel(far, miles(far) / 18 * 60) : fuel(tot - g.at, timeLeft(g)); if (!g.short && far > 800 && need * 1.15 > S.gas.left && (g.on || !back)) { g.short = 1; const t = back ? 'Heads up. You have about enough gas to get back to where you started. Go much farther and you may not.' : 'Heads up. You may not have the gas to finish this.'; say(t); toast(t); }
+  }
 }
+// Minutes along the route at a given distance, by my guess before you set off.
+function clockAt(g, at) { let a = 0, b = g.cum.length - 1; while (b - a > 1) { const m = (a + b) >> 1; g.cum[m] <= at ? a = m : b = m; } const l = g.cum[b] - g.cum[a]; return g.tm[a] + (g.tm[b] - g.tm[a]) * (l ? Math.max(0, Math.min(1, (at - g.cum[a]) / l)) : 0); }
+// What's left by that guess, corrected by how fast this ride is really going. Stops don't count.
+const timeLeft = g => Math.max(0, g.tm[g.tm.length - 1] - clockAt(g, g.at)) * Math.max(.35, Math.min(3, (g.mv + 3) / (g.pl + 3)));
+const short = m => { m = Math.max(1, Math.round(m)); return m < 60 ? m + ' min' : `${Math.floor(m / 60)} h ${m % 60} min`; };
+function bar(min, m, done) {
+  $('#r-time').textContent = done ? 'Done' : short(min); $('#r-time2').textContent = roam ? 'riding' : 'left'; $('#r-dist').textContent = done ? '0 mi' : mi(m); $('#r-dist2').textContent = roam ? 'ridden' : 'to go';
+  const b = $('#r-gas'), g = S.gas; b.hidden = (going?.v || roam?.v) !== 'bike'; b.classList.toggle('low', g.left !== null && g.left < TANK * .25); $('#r-gas b').textContent = g.left === null ? 'Set' : '~' + pct(g.left); b.setAttribute('aria-label', g.left === null ? 'Set your gas level' : `Gas, about ${pct(g.left)}`);
+}
+
+/* ---------- take me there ---------- */
+let found = null;
+async function goTo(now, back) {
+  if (!dest) return; const b = $('[data-a=goto]'), was = b?.textContent, to = dest; if (b) { b.disabled = true; b.textContent = 'Finding the way…'; } const undo = () => { if (b) { b.disabled = false; b.textContent = was; } };
+  if (!await findMe() || !await loadStreets()) return undo(); await new Promise(r => setTimeout(r, 30)); if (dest !== to) return;
+  const v = S.nav.v, f = streets.nav(net, { ...S.opts, vehicle: v, priv: S.nav.priv }, gps.p, to.p);
+  if (f.fail) { undo(); toast(f.fail === 'start' ? 'You’re not near a road or trail I know, so I can’t start a route here.' : f.fail === 'end' ? 'Nothing you can ride goes near there.' : S.nav.priv ? 'Nothing on the map connects you to there.' : 'Nothing connects without crossing private land.'); if (mode === 'nav' && f.fail === 'none' && !S.nav.priv) { S.nav.priv = true; save(); goTo(); } return; }
+  found = Object.assign(f, { to, v }); f.same = Math.abs(f.dirt.minutes - f.quick.minutes) < 2 && Math.abs(f.dirt.paved - f.quick.paved) < 500; if (now) { startNav(back); return; } navSheet();
+}
+const dirtShare = w => Math.round(100 * (1 - w.paved / Math.max(1, w.L)));
+function navSheet(keep) {
+  const f = found, w = f[S.nav.way], t = dirtShare(w), there = fuel(w.L, w.minutes, w.climb), notes = [], sun = sunset(), now = Date.now();
+  if (w.off > 60) notes.push(`This gets you within ${feet(w.off)} of it. No trail or road on the map goes closer.`);
+  if (S.nav.way === 'dirt' && w.L - f.quick.L > 8000 && w.L > f.quick.L * 1.3) notes.push(`This goes the long way around: ${mi(w.L - f.quick.L)} farther, to skip ${mi(f.quick.paved - w.paved)} of pavement.`);
+  if (S.nav.way === 'dirt' && t < 80) notes.push(`It’s ${t}% dirt. That’s as much as I can find without going far out of the way.`);
+  if (f.v === 'bike') { const n = gasNote(there * 2, 'there and back'); if (S.gas.left !== null && n.length && n[0].startsWith('<b>') && there * 1.15 < S.gas.left) n[0] = `<b>You have the gas to get there, but not to get back.</b> It takes about ${pct(there * 2)} of a tank there and back, and you have about ${pct(S.gas.left)}.`; notes.push(...n); }
+  if (w.land.P > 30) notes.push(`${mi(w.land.P)} crosses private land, away from houses, farms and businesses as far as the map shows. Turn around if it’s gated or posted. <button class="lnk" data-a="navpriv">Stay off private land</button>`); else if (!S.nav.priv) notes.push('Staying off private land. <button class="lnk" data-a="navpriv">Allow it</button>');
+  if (w.land.S > 30) notes.push(`${mi(w.land.S)} is on state trust land (permit needed).`);
+  if (f.v !== 'truck' && w.paved > 300) notes.push(`${mi(w.paved)} is paved, ${mi(w.long)} at the most in a row, and it isn’t street legal there without a plate.`);
+  if (now < sun && now + w.minutes * 6e4 > sun) notes.push(`You’d get there after sunset, which is at ${clock(sun)}.`); else if (now > sun) notes.push('The sun is already down.');
+  const row = (k, n) => { const x = f[k]; return `<button data-a="navway" data-v="${k}" aria-pressed="${S.nav.way === k}"><b>${n}</b><span>${short(x.minutes)}</span><span>${mi(x.L)}</span><span>${dirtShare(x)}% dirt</span></button>`; };
+  open(`<h2>To ${esc(f.to.name)}</h2><div class="seg" style="margin:12px 0 10px">${Object.entries(VEH).map(([k, n]) => `<button data-a="navv" data-v="${k}" aria-pressed="${f.v === k}">${n}</button>`).join('')}</div>
+    <div class="ways">${f.same ? row('dirt', 'Best way').replace('aria-pressed="false"', 'aria-pressed="true"') : row('dirt', 'Most dirt') + row('quick', 'Quicker')}</div>
+    <div class="act" style="margin-top:12px"><button class="btn pri" data-a="navgo">Start</button><button class="btn" id="b-nmap" data-a="navmap">${w.map === photos() ? 'Map saved' : 'Save the map'}</button></div>
+    <p class="way"><i style="border-color:#e8480c"></i><span>Dirt</span><i></i><span>Pavement</span></p>${notes.length ? `<div class="note">${notes.map(n => `<p>${n}</p>`).join('')}</div>` : ''}
+    <p class="soft" style="margin-top:14px">Nobody has checked this route on the ground, so expect washouts and locked gates.</p>`, 'nav');
+  drawNav(w, f.to.p); if (!keep) requestAnimationFrame(() => { if (mode === 'nav') fit(w.P); });
+}
+const drawNav = (w, p) => { setSrc('ride', [...w.bits.map(b => line(b.P, { leg: b.paved ? 1 : 0 })), point(w.end)]); };
+function startNav(back, carry) {
+  const f = found, w = f.same ? f.dirt : f[S.nav.way]; if (!carry) fresh = 0; drawNav(w, f.to.p);
+  begin({ P: w.P, r: null, v: f.v, tm: w.tm, turns: w.forks, i0: 0, i1: w.P.length - 1, legs: [0, w.minutes, 0], out: 'to go', nav: { p: f.to.p, name: f.to.name, start: gps.p, back, pace: paceOf(f.v), rode: 0 }, ...carry }, carry ? '' : `Heading to ${f.to.name}. ${spoken(w.L)}.`);
+}
+// Off the route or blocked: find the way again from here and carry on.
+async function reroute(hi, no) {
+  const g = going; if (!g?.nav || g.busy) return; g.busy = 1; g.re = Date.now(); await new Promise(r => setTimeout(r, 20)); if (going !== g) return;
+  const f = await loadStreets() ? streets.nav(net, { ...S.opts, vehicle: g.v, priv: S.nav.priv }, gps.p, g.nav.p) : { fail: 1 }; if (going !== g) return; if (f.fail) { g.busy = 0; if (no) { say(no); toast(no); } return; }
+  f.same = false; found = { ...f, to: { p: g.nav.p, name: g.nav.name }, v: g.v }; const w = f[S.nav.way], q = paceOf(g.v), t = `${hi} ${spoken(w.L)} to go.`; if (hi) { say(t); toast(t); }   // riding cross-country: look again less and less often, and stop announcing it
+  startNav(g.nav.back, { nav: { ...g.nav, pace: q, rode: g.nav.rode + g.at }, t0: g.t0, mv: g.mv, pl: g.pl * g.nav.pace / q, re: g.re, rn: (g.rn || 0) + 1, short: g.short, quiet: 1 });
+}
+function there(g) {
+  clearRide(); const n = g.nav, end = g.cum[g.cum.length - 1] - g.at < 90, d = n.rode + g.at; dest = { p: n.start, name: 'where you started', back: 1 };
+  if (d < 150) return toast('Stopped.');
+  open(`<h2>${end ? n.back ? 'You’re back' : 'You’re there' : 'Stopped'}</h2><p>${mi(d)} in ${short((Date.now() - g.t0) / 6e4)}, counting stops.${fresh > 80 ? ` Logged ${mi(fresh)} of new trail.` : ''}${g.v === 'bike' && S.gas.left !== null ? ` Gas is around ${pct(S.gas.left)}.` : ''}</p><div class="act">${n.back ? '' : '<button class="btn pri" data-a="goto">Take me back to the start</button>'}<button class="btn" data-a="shut">Done</button></div>`, 'there');
+}
+
+/* ---------- gas ---------- */
+// A guess, since nothing can read the tank: distance, engine time, speed and climbing, on a stock KTM 450 SX-F. k corrects it from real fill-ups.
+const TANK = 1.9, MPG = 25; let gasAt = null;
+const fuel = (m, min, climb = 0) => { const d = miles(m), v = min > 0 ? d / min * 60 : 18; return S.gas.k / MPG * (.7 * d * (v > 35 ? 1 + (v - 35) * .012 : 1) + .1 * min + climb * .0025); };
+const mpg = () => 1 / fuel(1609.344, 60 / 20), pct = g => Math.max(0, Math.round(g / TANK * 20) * 5) + '%';
+function burn(p, acc) {
+  if ((going?.v || roam?.v) !== 'bike') { gasAt = null; return; } if (acc > 40) return; const t = Date.now(), a = gasAt; if (!a) { gasAt = { p, t }; return; }
+  const d = dist(a.p, p); if (d < Math.max(20, acc)) return; gasAt = { p, t }; const min = (t - a.t) / 6e4, gap = min > .5 && d > 200; if (d / Math.max(.02, min) > 2700) return;   // over 100 mph is a GPS jump
+  const m = gap ? d * 1.25 : d, g = fuel(m, Math.min(min, m / 70), Math.max(0, grade * d)), G = S.gas; if (roam) roam.d += m; G.mi += m; if (G.since !== null) G.since += g;   // a gap means the phone was asleep: trails wind, so the real distance was longer
+  if (G.left !== null) { G.left = Math.max(0, G.left - g); const f = G.left / TANK, lv = f < .1 ? 2 : f < .25 ? 1 : 0; if (lv > G.low) { G.low = lv; const x = lv > 1 ? 'Gas is very low, around 10 percent. Head for gas now.' : `Gas is around 25 percent, maybe ${Math.round(G.left * mpg())} miles.`; say(x); toast(x); } }
+  clearTimeout(saveT); saveT = setTimeout(save, 4000); gasBtn();
+}
+// What a trip takes, against what's in the tank. Starts with <b> when it won't make it.
+function gasNote(need, what) {
+  const h = S.gas.left; if (need * 1.15 > TANK) return [`<b>This may take more than a full tank.</b> It needs about ${need.toFixed(1)} gallons ${what}, and yours holds ${TANK}. Bring extra gas or pick something shorter.`];
+  if (h !== null && need * 1.15 > h) return [`<b>Fill up first.</b> It takes about ${pct(need)} of a tank ${what}, and you have about ${pct(h)}.`];
+  return [`Uses about ${pct(Math.max(need, TANK * .05))} of a tank ${what}.${h === null ? ' <button class="lnk" data-a="gas">Set your gas</button>' : ''}`];
+}
+function gasBtn() { const b = $('#b-gas'); b.hidden = S.opts.vehicle !== 'bike' && S.gas.left === null; b.innerHTML = S.gas.left === null ? 'Gas' : 'Gas<br>' + pct(S.gas.left); b.classList.toggle('low', S.gas.left !== null && S.gas.left < TANK * .25); }
+let ask = false;
+function gasSheet() {
+  const G = S.gas, l = G.left, riding = going || roam, f = l === null ? 0 : Math.round(l / TANK * 20) * 5;
+  if (ask) { open(`<h2>How much went in?</h2><p class="soft">In gallons, off the pump or your gas can, if you filled it to the top. It teaches the meter how much your bike really drinks.</p><input class="txt" id="gal" type="text" inputmode="decimal" placeholder="Like 1.2" autocomplete="off" aria-label="Gallons added"><div class="act"><button class="btn pri" data-a="gassave">Save</button><button class="btn" data-a="gasskip">Not sure</button></div>`, 'gas'); return; }
+  open(`<h2>Gas</h2>${l === null ? '<p>I don’t know how much you have yet. Fill up and tap Filled up, or set it by hand.</p>' : `<div class="nums"><div><b>~${pct(l)}</b>${l.toFixed(1)} of ${TANK} gal</div><div><b>~${Math.round(l * mpg())} mi</b>of trail left</div></div>`}<div class="tank${l !== null && l < TANK * .25 ? ' low' : ''}"><i style="width:${l === null ? 0 : l / TANK * 100}%"></i></div>
+    <div class="act"><button class="btn pri" data-a="filled">Filled up</button>${riding ? '' : '<button class="btn" data-a="roam">Just ride, no route</button>'}</div>
+    <h3>Set it by hand</h3><div class="dur"><output id="gv">${l === null ? '—' : f + '%'}</output><input type="range" id="gr" min="0" max="100" step="5" value="${f}" aria-label="Gas in the tank"></div>
+    <p class="soft" style="margin-top:14px">This is an estimate, not a reading. It’s for a stock KTM 450 SX-F, about ${Math.round(mpg())} miles a gallon ${G.n ? `going by ${G.n === 1 ? 'your last fill-up' : `your last ${G.n} fill-ups`}` : 'until your fill-ups teach it better'}. It only counts miles while a route or Just ride is running, so look in the tank before a long one.</p>`, 'gas');
+}
+function filled(gal) {
+  const G = S.gas; if (gal && G.since > .3) { G.k = Math.max(.5, Math.min(2.2, G.k * Math.max(.5, Math.min(2, gal / G.since)) ** (gal < G.since ? .4 : .7))); G.n++; }
+  Object.assign(G, { left: TANK, since: 0, mi: 0, low: 0 }); ask = false; save(); gasBtn(); if (going) progress(0); else if (roam) roaming(); gasSheet(); toast(gal ? `Full. I’ll go with about ${Math.round(mpg())} miles a gallon.` : 'Full tank.');
+}
+// Riding with no route: just counts miles, gas and trails.
+async function startRoam() {
+  try { await locate(); } catch (e) { return toast(e.message); } clearRide(); roam = { v: 'bike', t0: Date.now(), d: 0 }; fresh = 0; gasAt = null; $('#sheet').hidden = true; mode = ''; document.body.classList.add('riding'); for (const x of ['#nav', '#bar']) $(x).hidden = false; $('#find').hidden = true; $('#hits').hidden = true; voiceBtn(); awake(true); roaming(); follow = false; gpsTap();
+}
+function roaming() { const N = $('#nav'); N.classList.remove('off', 'turn'); $('#n-big').textContent = 'Riding'; $('#n-txt').textContent = 'No route'; $('#n-sub').textContent = ''; bar((Date.now() - roam.t0) / 6e4, roam.d); }
+function endRoam() { const r = roam; roam = null; awake(false); document.body.classList.remove('riding'); for (const x of ['#nav', '#bar']) $(x).hidden = true; $('#find').hidden = false; map.easeTo({ bearing: 0 }); save(); gasBtn(); toast(`${mi(r.d)} ridden.${fresh > 80 ? ` Logged ${mi(fresh)} of new trail.` : ''}`); }
 
 /* ---------- drawing ---------- */
 function startDraw() {
@@ -596,15 +706,18 @@ async function savemap() {
 async function restore(f) {
   try {
     const d = JSON.parse(await f.text()); if (d.app !== 'caliche') throw 0; const add = (a, b) => { const h = new Set(a.map(x => x.id)); return a.concat((b || []).filter(x => x && x.id && Array.isArray(x.P) && x.P.length > 1 && !h.has(x.id))); };
-    S.mine = add(S.mine, d.mine); S.rides = add(S.rides, d.rides); S.over = { ...d.over, ...S.over }; if (d.rv === 1) S.ridden = { ...d.ridden, ...S.ridden }; S.like = { ...d.like, ...S.like }; if (!S.taste.n && d.taste) S.taste = { ...S.taste, ...d.taste }; if (d.pace && !Object.keys(S.pace).length) S.pace = setPace(d.pace); const has = new Set(S.blocks.map(b => b.id)); S.blocks = S.blocks.concat((d.blocks || []).filter(b => b && b.id && WHY[b.why] && Array.isArray(b.p) && !has.has(b.id))); save(); rebuild(); savedSheet(); toast('Backup loaded and added to what’s here.');
+    S.mine = add(S.mine, d.mine); S.rides = add(S.rides, d.rides); S.over = { ...d.over, ...S.over }; if (d.rv === 1) S.ridden = { ...d.ridden, ...S.ridden }; S.like = { ...d.like, ...S.like }; if (!S.taste.n && d.taste) S.taste = { ...S.taste, ...d.taste }; if (d.pace && !Object.keys(S.pace).length) S.pace = setPace(d.pace); const has = new Set(S.blocks.map(b => b.id)); S.blocks = S.blocks.concat((d.blocks || []).filter(b => b && b.id && WHY[b.why] && Array.isArray(b.p) && !has.has(b.id))); if (d.gas && S.gas.left === null && !S.gas.n) S.gas = { ...S.gas, ...d.gas }; save(); rebuild(); gasBtn(); savedSheet(); toast('Backup loaded and added to what’s here.');
   } catch { toast('That file isn’t a Caliche backup.'); }
 }
 
 /* ---------- taps ---------- */
 const redo = f => { const t = $('#sheet').scrollTop; f(); $('#sheet').scrollTop = t; };
 const ACT = {
-  opt(b) { const o = b.dataset.o, v = b.dataset.v; S.opts[o] = o === 'diff' ? +v : v; save(); redo(rideSheet); },
+  opt(b) { const o = b.dataset.o, v = b.dataset.v; S.opts[o] = o === 'diff' ? +v : v; save(); gasBtn(); redo(rideSheet); },
   mood(b) { const k = b.dataset.v; Object.assign(S.opts, { mood: k, minutes: MOODS[k].minutes, diff: MOODS[k].diff }); save(); redo(rideSheet); },
+  goto() { goTo(!!dest?.back, dest?.back); }, navgo() { startNav(); }, navway(b) { S.nav.way = b.dataset.v; save(); redo(navSheet); }, navv(b) { S.nav.v = b.dataset.v; save(); goTo(); }, navpriv() { S.nav.priv = !S.nav.priv; save(); goTo(); }, shut() { close(); },
+  async navmap(b) { const w = found.same ? found.dirt : found[S.nav.way], src = photos(); if (b.disabled) return; if (w.map === src) return toast('The map for this route is already on your phone.'); if (!('caches' in window)) return toast('This browser can’t save maps offline.'); if (!navigator.onLine) return toast('No signal right now. Save the map before you leave.'); b.disabled = true; let bad; try { bad = await saveTiles(rideTiles({ P: w.P }), f => b.textContent = `Saving map, ${Math.round(f * 100)}%`); } catch { bad = 1; } b.disabled = false; if (!bad) w.map = src; b.textContent = bad ? 'Save the map' : 'Map saved'; toast(bad ? 'Some pictures didn’t come through. Tap it again to fill the gaps.' : 'Map saved. This route works with no signal.'); },
+  gas() { ask = false; gasSheet(); }, filled() { if (S.gas.since > .3) { ask = true; gasSheet(); } else filled(); }, gassave() { const g = parseFloat($('#gal').value.replace(',', '.')); if (!(g > .05 && g <= TANK + .2)) return toast(`Type the gallons, up to ${TANK}.`); filled(g); }, gasskip() { filled(); }, roam: startRoam,
   roll() { roll(); }, again() { roll(lastFrom, true, lastPlace); }, go: startRide, keep, stop: stopRide, takeout(b) { takeOut(b.dataset.v); },
   dot(b) { const C = $('.cards'); C.scrollTo({ left: C.children[b.dataset.v].offsetLeft - C.children[0].offsetLeft, behavior: 'smooth' }); },
   rateit() { rate = null; fresh = 0; rateSheet(0); }, thumb(b) { rate.up = +b.dataset.v; redo(rateSheet); }, wish(b) { const k = b.dataset.v; rate.wish[k] = !rate.wish[k]; if (rate.wish[k] && k === 'hard') rate.wish.soft = false; if (rate.wish[k] && k === 'soft') rate.wish.hard = false; redo(rateSheet); }, rated: saveRating, norate() { rate = null; showRide(); },
@@ -622,13 +735,13 @@ const ACT = {
   undo() { draw.P.pop(); paintDraw(); }, async rec() { try { await locate(); } catch (e) { return toast(e.message); } draw.P = []; draw.parts = []; draw.rec = true; follow = true; gpsBtn(); awake(true); drawSheet(); map.easeTo({ center: gps.p, zoom: 15.5 }); }, drawn: nameDraw, dset(b) { draw.name = $('#dn').value; draw[b.dataset.o] = b.dataset.v; nameDraw(); }, dsave: saveDraw,
   openride(b) { ride = structuredClone(S.rides.find(r => r.id === b.dataset.id)); ride.minutes *= (ride.pm || 1) / paceOf(ride.vehicle); ride.pm = paceOf(ride.vehicle); picks = [ride]; origin = null; showRide(); }, openmine(b) { const e = net.edges.find(e => e.id === b.dataset.id); showTrail(e.i, true); },
   del(b) { if (!confirm('Delete this?')) return; S.rides = S.rides.filter(r => r.id !== b.dataset.id); const n = S.mine.length; S.mine = S.mine.filter(t => t.id !== b.dataset.id); save(); if (S.mine.length !== n) rebuild(); savedSheet(); },
-  backup() { share(new File([JSON.stringify({ app: 'caliche', at: new Date().toISOString(), mine: S.mine, rides: S.rides, over: S.over, ridden: S.ridden, rv: S.rv, like: S.like, taste: S.taste, pace: S.pace, blocks: S.blocks })], 'caliche-backup.json', { type: 'application/json' })); }, restore() { $('#file').click(); },
+  backup() { share(new File([JSON.stringify({ app: 'caliche', at: new Date().toISOString(), mine: S.mine, rides: S.rides, over: S.over, ridden: S.ridden, rv: S.rv, like: S.like, taste: S.taste, pace: S.pace, blocks: S.blocks, gas: S.gas })], 'caliche-backup.json', { type: 'application/json' })); }, restore() { $('#file').click(); },
   block(b) { block(b.dataset.v); }, unblock(b) { S.blocks = S.blocks.filter(x => x.id !== b.dataset.id); save(); const at = net.edges[sel].P[0]; rebuild(); sel = null; const e = net.edges.find(e => !e.gone && dist(e.P[0], at) < 1) || net.edges.reduce((m, e) => { const d = onLine(e.P, at).d; return d < m.d ? { d, i: e.i } : m; }, { d: Infinity }); showTrail(e.i); toast('Open again. Rides can use it.'); },
   resume, enough, scrap() { if (!confirm('Throw away this recording?')) return; draw = null; live(true); close(); }, savemap, forgetpace() { if (!confirm('Go back to my guesses for ride times?')) return; S.pace = setPace({}); save(); savedSheet(); },
   base(b) { setBase(b.dataset.v); const t = $('#sheet').scrollTop; layerSheet(); $('#sheet').scrollTop = t; }, offline
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && ACT[b.dataset.a]) ACT[b.dataset.a](b); });
-$('#sheet').addEventListener('input', e => { if (e.target.id === 'dr') { S.opts.minutes = +e.target.value; $('#dv').textContent = dur(S.opts.minutes); save(); } });
+$('#sheet').addEventListener('input', e => { if (e.target.id === 'dr') { S.opts.minutes = +e.target.value; $('#dv').textContent = dur(S.opts.minutes); save(); } if (e.target.id === 'gr') { const f = +e.target.value; Object.assign(S.gas, { left: TANK * f / 100, since: null, low: f < 10 ? 2 : f < 25 ? 1 : 0 }); $('#gv').textContent = f + '%'; $('.tank i').style.width = f + '%'; save(); gasBtn(); if (going) progress(0); else if (roam) roaming(); } });
 $('#sheet').addEventListener('change', e => {
   const t = e.target; if (t.dataset.c) { t.checked ? delete S.hide[t.dataset.c] : S.hide[t.dataset.c] = 1; save(); paintNet(); }
   else if (t.dataset.l) { t.checked ? delete S.hide[t.dataset.l] : S.hide[t.dataset.l] = 1; save(); showPlaces(); }
@@ -636,7 +749,7 @@ $('#sheet').addEventListener('change', e => {
   else if (t.dataset.t) { S.opts[t.dataset.t] = t.checked; save(); if (t.dataset.t === 'center') redo(rideSheet); }
 });
 $('#file').onchange = e => { if (e.target.files[0]) restore(e.target.files[0]); e.target.value = ''; };
-$('#x').onclick = close; $('#b-ride').onclick = rideSheet; $('#b-draw').onclick = startDraw; $('#b-saved').onclick = savedSheet; $('#b-gps').onclick = gpsTap; $('#b-out').onclick = wayOut; $('#b-stuck').onclick = stuck; $('#b-voice').onclick = () => { S.mute = !S.mute; save(); voiceBtn(); if (S.mute) { try { speechSynthesis.cancel(); } catch { } toast('Voice off.'); } else { say('Voice on.'); toast('Voice on.'); } };
+$('#x').onclick = close; $('#b-ride').onclick = rideSheet; $('#b-draw').onclick = startDraw; $('#b-saved').onclick = savedSheet; $('#b-gps').onclick = gpsTap; $('#b-out').onclick = wayOut; $('#b-gas').onclick = $('#r-gas').onclick = () => { ask = false; mode === 'gas' ? close() : gasSheet(); }; $('#b-stuck').onclick = stuck; $('#b-voice').onclick = () => { S.mute = !S.mute; save(); voiceBtn(); if (S.mute) { try { speechSynthesis.cancel(); } catch { } toast('Voice off.'); } else { say('Voice on.'); toast('Voice on.'); } };
 $('#b-layers').onclick = () => { if (mode === 'draw') return toast('Finish or close your drawing first.'); if (mode === 'layers') return close(); if (sel !== null) { sel = null; setSrc('sel', []); } if (!going) clearRide(); layerSheet(); };
 $('#b-north').onclick = () => map.easeTo({ bearing: 0, pitch: 0 }); $('#q').oninput = search; $('#q').onfocus = search;
 $('#q').onkeydown = e => { if (e.key === 'Enter') $('#hits button')?.click(); };
@@ -648,13 +761,14 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && mode) clos
   await Promise.race([document.fonts.load('600 16px Barlow'), new Promise(r => setTimeout(r, 1500))]);
   map = new ML.Map({ container: 'map', style: style(), center: [-106.82, 32.32], zoom: innerWidth < 760 ? 9.6 : 10.3, minZoom: 8, maxZoom: 19, maxBounds: [[-108.2, 31.2], [-105.4, 33.5]], attributionControl: false, fadeDuration: 120 });
   map.addControl(new ML.AttributionControl({ compact: true }), 'bottom-right'); map.addControl(new ML.ScaleControl({ unit: 'imperial', maxWidth: 110 }), 'bottom-left');
-  map.once('style.load', () => { map.addImage('arrow', arrow()); for (const k of [...Object.keys(PLACES), 'no']) map.addImage(k, badge(k)); paintNet(); offerLive(); document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'); });
+  const shutInfo = () => document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
+  map.once('style.load', () => { map.addImage('arrow', arrow()); for (const k of [...Object.keys(PLACES), 'no']) map.addImage(k, badge(k)); paintNet(); gasBtn(); offerLive(); shutInfo(); map.once('idle', shutInfo); });
   map.on('dragstart', () => { if (follow) { follow = false; gpsBtn(); } $('#hits').hidden = true; });
   map.on('rotate', () => { const b = map.getBearing(), n = $('#b-north'); n.hidden = Math.abs(b) < 1; n.firstElementChild.style.transform = `rotate(${-b}deg)`; });
   map.on('click', e => {
     $('#hits').hidden = true; $('#q').blur();
     if (draw && mode !== 'live') { if (!draw.rec && !$('#dn')) { draw.P.push(e.lngLat.toArray()); paintDraw(); } return; }
-    if (going || mode === 'ride' || mode === 'live') return;
+    if (going || roam || mode === 'ride' || mode === 'live' || mode === 'there') return;
     const q = [e.point.x, e.point.y]; let hit = null;   // a place wins if you tapped right on its icon
     for (const x of map.queryRenderedFeatures([[q[0] - 14, q[1] - 14], [q[0] + 14, q[1] + 14]], { layers: Object.values(PLACES).flatMap(v => v[1]) })) { const c = map.project(x.geometry.coordinates), d = Math.hypot(c.x - q[0], c.y - q[1]); if (d < 24 && (!hit || d < hit.d)) hit = { d, i: x.properties.i }; }
     const stop = map.queryRenderedFeatures([[q[0] - 14, q[1] - 14], [q[0] + 14, q[1] + 14]], { layers: ['blocks'] })[0]; if (stop) { const b = S.blocks[stop.properties.i], e = net.edges.find(e => e.bid === b.id); if (e) return showTrail(e.i); }
@@ -662,10 +776,10 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && mode) clos
     const f = map.queryRenderedFeatures([[q[0] - 16, q[1] - 16], [q[0] + 16, q[1] + 16]], { layers: ['net', 'foot', 'found', 'closed'] });
     const p = e.lngLat.toArray(); let b = null; for (const i of new Set(f.map(x => x.properties.i))) { const E = net.edges[i]; if (hid(E) && !ridden(E)) continue; const c = [0]; for (let k = 1; k < E.P.length; k++) c.push(0); const d = closest(E.P, c, p, -1, 1).d; if (!b || d < b.d) b = { d, i }; }
     if (b) {
-      showTrail(b.i); const top = innerWidth >= 760 ? innerHeight : innerHeight - $('#sheet').offsetHeight;
+      showTrail(b.i, false, p); const top = innerWidth >= 760 ? innerHeight : innerHeight - $('#sheet').offsetHeight;
       if (q[1] > top - 40) map.panBy([0, q[1] - Math.max(130, top * .55)], { duration: 350 });   // keep the tapped trail above the sheet
-    } else if (mode) close();
+    } else if (mode) close(); else if (p[0] > BOX[0] && p[0] < BOX[2] && p[1] > BOX[1] && p[1] < BOX[3]) showSpot(p);
   });
-  window.caliche = { map, get net() { return net; }, get ride() { return ride; }, get gps() { return gps; }, get picks() { return picks; }, get going() { return going; }, sunset, S };
+  window.caliche = { map, get net() { return net; }, get ride() { return ride; }, get gps() { return gps; }, get picks() { return picks; }, get going() { return going; }, get roam() { return roam; }, get found() { return found; }, fuel, sunset, S };
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
 })();
