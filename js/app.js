@@ -11,11 +11,12 @@ const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch
 if (S.rv !== 1) { S.ridden = {}; S.rv = 1; save(); }
 S.pace = setPace(S.pace);
 
-const DIFF = ['', 'Easy', 'Medium', 'Hard', 'Extreme'], VEH = { truck: 'Bronco', sxs: 'Side-by-side', bike: 'Dirt bike' };
+const DIFF = ['', 'Easy', 'Medium', 'Hard', 'Extreme'], VEH = { truck: 'Bronco', bike: 'Dirt bike' };
+for (const o of [S.opts, ...S.rides]) if (!VEH[o.vehicle]) o.vehicle = 'truck'; if (!VEH[S.nav.v]) S.nav.v = 'bike';   // side-by-side was removed in version 12
 const COL = { T: '#ffd02e', G: '#ffffff', N: '#35d6ff', F: '#8ef27a', P: '#ff9ed0', S: '#9db8ff', X: '#ff3b2f', H: '#ffd02e', Y: '#c792ff' };
 const CLASSES = [
   ['G', 'Dirt roads', 'Graded or county roads. Any vehicle.'],
-  ['T', 'Two-track', 'Bronco, side-by-side or dirt bike.'],
+  ['T', 'Two-track', 'Bronco or dirt bike.'],
   ['N', 'Narrow path', 'Dirt bike or foot. Too tight for the Bronco.'],
   ['F', 'Foot only', 'Hiking and bicycle trails. No motors.'],
   ['H', 'Found on satellite', 'Dashed. Yellow looks wide enough for the Bronco, light blue looks narrow. Not confirmed.'],
@@ -176,7 +177,7 @@ function showTrail(i, zoom, at) {
   sel = i; const ids = wholeTrail(net, i), E = net.edges, e = E[i], L = ids.reduce((s, j) => s + E[j].L, 0), z = cls(e), mid = e.P[e.P.length >> 1];
   setSrc('sel', ids.map(j => line(E[j].P)));
   const wl = [0, 0, 0, 0, 0]; for (const j of ids) wl[E[j].w] += E[j].L; const wide = e.c ? 0 : wl[4] > L * .5 ? 4 : !'TN'.includes(e.k) || wl[0] > L * .6 ? 0 : wl[1] > L * .3 ? 1 : wl[3] > wl[2] ? 3 : 2;   // judge by its tightest real stretch
-  const who = e.c ? '' : { T: 'Bronco, side-by-side or dirt bike', G: 'Any vehicle', N: 'Dirt bike or foot', F: 'Foot or bicycle only', R: 'Paved road' }[wide === 1 ? 'N' : e.k];
+  const who = e.c ? '' : { T: 'Bronco or dirt bike', G: 'Any vehicle', N: 'Dirt bike or foot', F: 'Foot or bicycle only', R: 'Paved road' }[wide === 1 ? 'N' : e.k];
   const lands = new Set(ids.map(j => E[j].pv)), rid = ids.every(j => ridden(E[j]));
   const note = e.c ? `<div class="note red">${CLOSED[e.c]} The ride picker never uses it.</div>` : (lands.has('P') ? '<div class="note">Part of this crosses private land.</div>' : '') + (lands.has('S') ? '<div class="note">Part of this is on state trust land, which needs a recreation permit.</div>' : '');
   const B = S.blocks.filter(b => ids.some(j => E[j].bid === b.id));
@@ -706,7 +707,7 @@ async function savemap() {
 async function restore(f) {
   try {
     const d = JSON.parse(await f.text()); if (d.app !== 'caliche') throw 0; const add = (a, b) => { const h = new Set(a.map(x => x.id)); return a.concat((b || []).filter(x => x && x.id && Array.isArray(x.P) && x.P.length > 1 && !h.has(x.id))); };
-    S.mine = add(S.mine, d.mine); S.rides = add(S.rides, d.rides); S.over = { ...d.over, ...S.over }; if (d.rv === 1) S.ridden = { ...d.ridden, ...S.ridden }; S.like = { ...d.like, ...S.like }; if (!S.taste.n && d.taste) S.taste = { ...S.taste, ...d.taste }; if (d.pace && !Object.keys(S.pace).length) S.pace = setPace(d.pace); const has = new Set(S.blocks.map(b => b.id)); S.blocks = S.blocks.concat((d.blocks || []).filter(b => b && b.id && WHY[b.why] && Array.isArray(b.p) && !has.has(b.id))); if (d.gas && S.gas.left === null && !S.gas.n) S.gas = { ...S.gas, ...d.gas }; save(); rebuild(); gasBtn(); savedSheet(); toast('Backup loaded and added to what’s here.');
+    S.mine = add(S.mine, d.mine); S.rides = add(S.rides, d.rides); for (const x of S.rides) if (!VEH[x.vehicle]) x.vehicle = 'truck'; S.over = { ...d.over, ...S.over }; if (d.rv === 1) S.ridden = { ...d.ridden, ...S.ridden }; S.like = { ...d.like, ...S.like }; if (!S.taste.n && d.taste) S.taste = { ...S.taste, ...d.taste }; if (d.pace && !Object.keys(S.pace).length) S.pace = setPace(d.pace); const has = new Set(S.blocks.map(b => b.id)); S.blocks = S.blocks.concat((d.blocks || []).filter(b => b && b.id && WHY[b.why] && Array.isArray(b.p) && !has.has(b.id))); if (d.gas && S.gas.left === null && !S.gas.n) S.gas = { ...S.gas, ...d.gas }; save(); rebuild(); gasBtn(); savedSheet(); toast('Backup loaded and added to what’s here.');
   } catch { toast('That file isn’t a Caliche backup.'); }
 }
 
